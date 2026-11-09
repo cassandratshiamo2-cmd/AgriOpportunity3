@@ -1,0 +1,87 @@
+import { useRouter } from 'expo-router';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { AgriColors } from '@/constants/agrio-design';
+
+export type Opportunity = {
+  id: string;
+  title: string;
+  organisation: string;
+  category: string;
+  location: string;
+  closingDate: string;
+  description?: string;
+  requirements?: string[];
+  educationRequirements?: string[];
+  eligibilityRequirements?: string[];
+  skillsRequirements?: string[];
+  officialApplicationUrl?: string;
+  sourceName?: string | null;
+  sourceUrl?: string | null;
+};
+
+export function OpportunityCard({ opportunity }: { opportunity: Opportunity }) {
+  const router = useRouter();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => router.push({
+        pathname: '/opportunity/[id]',
+        params: { id: opportunity.id },
+      })}
+      style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
+      <View style={styles.topRow}>
+        <Text style={styles.category}>{opportunity.category}</Text>
+        <Text style={styles.closing}>Closes {opportunity.closingDate}</Text>
+      </View>
+      <Text style={styles.title}>{opportunity.title}</Text>
+      <Text style={styles.organisation}>{opportunity.organisation}</Text>
+      <Text style={styles.location}>{opportunity.location}</Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: {
+    padding: 16,
+    marginBottom: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    backgroundColor: AgriColors.paper,
+  },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  category: {
+    color: AgriColors.success,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  closing: {
+    color: AgriColors.muted,
+    fontSize: 10,
+  },
+  title: {
+    marginTop: 10,
+    color: AgriColors.text,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  organisation: {
+    marginTop: 5,
+    color: AgriColors.text,
+    fontSize: 12,
+  },
+  location: {
+    marginTop: 5,
+    color: AgriColors.muted,
+    fontSize: 11,
+  },
+  pressed: {
+    opacity: 0.8,
+  },
+});
