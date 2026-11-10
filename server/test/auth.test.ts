@@ -365,7 +365,11 @@ test('login database failures log only safe diagnostic fields', async (context) 
   });
 
   assert.equal(response.status, 500);
-  assert.deepEqual(await response.json(), { error: 'An unexpected error occurred.' });
+  const errorBody = await response.json();
+  assert.equal(errorBody.error, 'An unexpected error occurred.');
+  assert.equal(errorBody.diagnostic.errorCode, '08006');
+  assert.match(errorBody.diagnostic.requestId, /^[0-9a-f-]{36}$/);
+  assert.equal(JSON.stringify(errorBody).includes('sensitive database detail'), false);
   const [diagnostic] = harness.loginDiagnostics;
   assert.equal(diagnostic.stage, 'database_lookup');
   assert.match(diagnostic.correlationId, /^[0-9a-f-]{36}$/);
@@ -391,7 +395,10 @@ test('login password-verification failures log only safe diagnostic fields', asy
   });
 
   assert.equal(response.status, 500);
-  assert.deepEqual(await response.json(), { error: 'An unexpected error occurred.' });
+  const errorBody = await response.json();
+  assert.equal(errorBody.error, 'An unexpected error occurred.');
+  assert.equal(typeof errorBody.diagnostic.errorName, 'string');
+  assert.equal(JSON.stringify(errorBody).includes('invalid-password-hash'), false);
   const [diagnostic] = harness.loginDiagnostics;
   assert.equal(diagnostic.stage, 'password_verification');
   assert.match(diagnostic.correlationId, /^[0-9a-f-]{36}$/);
@@ -419,7 +426,10 @@ test('login token-creation failures log only safe diagnostic fields', async (con
   });
 
   assert.equal(response.status, 500);
-  assert.deepEqual(await response.json(), { error: 'An unexpected error occurred.' });
+  const errorBody = await response.json();
+  assert.equal(errorBody.error, 'An unexpected error occurred.');
+  assert.match(errorBody.diagnostic.requestId, /^[0-9a-f-]{36}$/);
+  assert.equal(JSON.stringify(errorBody).includes('sensitive token creation detail'), false);
   const [diagnostic] = harness.loginDiagnostics;
   assert.equal(diagnostic.stage, 'access_token_creation');
   assert.match(diagnostic.correlationId, /^[0-9a-f-]{36}$/);

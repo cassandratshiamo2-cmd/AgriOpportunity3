@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import type { opportunityDiscoveryCandidates } from '../src/db/schema/index.js';
+import { processAutomaticOpportunity } from '../src/services/automatic-opportunity-publisher.js';
+import { shouldOpenGlobalDiscoveryCircuit } from '../src/services/discovery-circuit-breaker.js';
+import { decideAutomaticPublication } from '../src/services/discovery-decision.js';
+
+const now = new Date('2026-11-09T12:00:00.000Z');
+
+const candidate: typeof opportunityDiscoveryCandidates.$inferSelect = {
+  id: '00000000-0000-4000-8000-000000000001',
+  sourceId: '00000000-0000-4000-8000-000000000002',
+  runId: null,
+  externalIdentifier: 'notice-123',
+  canonicalUrl: 'https://agency.example.org/notices/123',
+  sourceUrl: 'https://agency.example.org/opportunities',
+  advertUrl: 'https://agency.example.org/notices/123',
+  title: 'Agricultural Internship',
+  description: 'A practical internship opportunity in agricultural science and production.',
+  category: 'Internship',
+  organisation: 'Test Agricultural Agency',
+  location: 'Pretoria',
+  requirements: ['Agriculture qualification required'],
+  educationRequirements: ['Agriculture diploma'],
+  eligibilityRequirements: ['South African citizens may apply'],
+  skillsRequirements: [],
+  openingDate: null,
+  closingDate: '2026-12-01',
+  fundingBenefits: 'Monthly stipend',
+  applicationInstructions: 'Apply online using the official application form.',
+  officialApplicationUrl: 'https://agency.example.org/apply/123',
+  sourceWithdrawn: false,
+  status: 'pending_review',
+  decisionOutcome: null,
+  decisionReasonCodes: [],
+  decisionAt: null,
+  verificationStatus: 'unverified',
+  lastCheckedAt: now,
+  reviewNotes: null,
+  reviewedBy: null,
+  reviewedAt: null,
+  opportunityId: null,
+  createdAt: now,
+  updatedAt: now,
+};
+
+const source = {
+  id: candidate.sourceId,
+  name: 'Agency opportunity feed',
+  publisherName: 'Test Agricultural Agency',
+  baseUrl: 'https://agency.example.org/opportunities',
+  sourceType: 'api',
+  enabled: true,
+  paused: false,
+  accessApproved: true,
+  termsUrl: 'https://agency.example.org/reuse-terms',
+  permissionExpiresAt: null,
+  permissionScope: ['collection', 'republication', 'attribution', 'polling'],
+};
+
+test('complete candidate from a permissioned enabled source is eligible for automatic publication', () => {
+  const result = decideAutomaticPublication(candidate, source, { now });
+  assert.equal(result.outcome, 'publish');
+  assert.deepEqual(result.reasonCodes, []);
+  assert.equal(result.candidateId, candidate.id);
+  assert.equal(result.sourceIdentity.publisher, source.publisherName);
+  assert.ok(result.validationResults.every(({ passed }) => passed));
+});
+
+test('unauthorised, paused, or expired-permission sources are rejected', () => {
+  for (const invalidSource of [
+    { ...source, accessApproved: false },
+    { ...source, paused: true },
+    { ...source, permissionExpiresAt: new Date('2026-11-09T11:59:59.000Z') },
+  ]) {
+    const result = decideAutomaticPublication(candidate, invalidSource, { now });
+    assert.equal(result.outcome, 'reject');
+  }
+});
+
+test('missing eligibility, location, or application information is held', () => {
+  const result = decideAutomaticPublication({
+    ...candidate,
+    eligibilityRequirements: [],
+    requirements: [],
+    educationRequirements: [],
+    location: null,
+    applicationInstructions: null,
+  }, source, { now });
+  assert.equal(result.outcome, 'hold');
+  assert.ok(result.reasonCodes.includes('ELIGIBILITY_CLEAR'));
+  assert.ok(result.reasonCodes.includes('LOCATION_PRESENT'));
+  assert.ok(result.reasonCodes.includes('APPLICATION_INSTRUCTIONS_CLEAR'));
+});
+
+test('expired listings, withdrawn adverts, exact duplicates, and unsafe links are rejected', () => {
+  const expired = decideAutomaticPublication({
+    ...candidate,
+    closingDate: '2026-11-09',
+  }, source, { now });
+  assert.equal(expired.outcome, 'reject');
+  assert.ok(expired.reasonCodes.includes('CLOSING_DATE_FUTURE'));
+
+  const withdrawn = decideAutomaticPublication({
+    ...candidate,
+    sourceWithdrawn: true,
+  }, source, { now });
+  assert.equal(withdrawn.outcome, 'reject');
+  assert.ok(withdrawn.reasonCodes.includes('SOURCE_WITHDRAWN'));
+
+  const duplicate = decideAutomaticPublication(candidate, source, {
+    now,
+    duplicate: 'exact',
+  });
+  assert.equal(duplicate.outcome, 'reject');
+  assert.ok(duplicate.reasonCodes.includes('DUPLICATE_CHECK'));
+
+  const possibleDuplicate = decideAutomaticPublication(candidate, source, {
+    now,
+    duplicate: 'possible',
+  });
+  assert.equal(possibleDuplicate.outcome, 'hold');
+  assert.ok(possibleDuplicate.reasonCodes.includes('POSSIBLE_DUPLICATE'));
+
+  const unsafe = decideAutomaticPublication({
+    ...candidate,
+    officialApplicationUrl: 'https://127.0.0.1/apply',
+  }, source, { now });
+  assert.equal(unsafe.outcome, 'reject');
+  assert.ok(unsafe.reasonCodes.includes('APPLICATION_URL_SAFE'));
+});
+
+test('automatic publisher needs no learner or administrator session and persists its decision', async () => {
+  const applied: string[] = [];
+  const result = await processAutomaticOpportunity(candidate, source, {
+    async apply(decision) {
+      applied.push(decision.outcome);
+      return 'applied';
+    },
+  }, { now, publicationEnabled: true });
+  assert.equal(result.outcome, 'publish');
+  assert.deepEqual(applied, ['publish']);
+});
+
+test('publication race converts the candidate to a duplicate without publishing twice', async () => {
+  const applied: string[] = [];
+  const result = await processAutomaticOpportunity(candidate, source, {
+    async apply(decision) {
+      applied.push(decision.outcome);
+      return decision.outcome === 'publish' ? 'duplicate' : 'applied';
+    },
+  }, { now, publicationEnabled: true });
+  assert.equal(result.outcome, 'reject');
+  assert.ok(result.reasonCodes.includes('DUPLICATE_CHECK'));
+  assert.deepEqual(applied, ['publish', 'reject']);
+});
+
+test('global circuit breaker opens only after consecutive recent failures', () => {
+  assert.equal(shouldOpenGlobalDiscoveryCircuit(['failed', 'failed', 'failed']), true);
+  assert.equal(shouldOpenGlobalDiscoveryCircuit(['failed', 'completed', 'failed']), false);
+  assert.equal(shouldOpenGlobalDiscoveryCircuit(['failed', 'failed']), false);
+});

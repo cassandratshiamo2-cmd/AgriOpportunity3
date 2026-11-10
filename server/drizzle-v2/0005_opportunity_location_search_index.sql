@@ -1,0 +1,1 @@
+CREATE INDEX "opportunities_location_search_idx" ON "opportunities" USING gin (to_tsvector('simple', "location"));

@@ -1,0 +1,2 @@
+CREATE INDEX "application_checklists_application_id_idx" ON "application_checklists" USING btree ("application_id");--> statement-breakpoint
+CREATE INDEX "opportunities_search_idx" ON "opportunities" USING gin (to_tsvector('simple', "title" || ' ' || "organisation" || ' ' || "description" || ' ' || "location" || ' ' || "category"));

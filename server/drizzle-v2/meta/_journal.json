@@ -22,6 +22,48 @@
       "when": 1794214603130,
       "tag": "0002_yielding_sphinx",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1794218176516,
+      "tag": "0003_html_discovery_adapter",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1794224688653,
+      "tag": "0004_opportunity_search_and_checklist_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1794224967626,
+      "tag": "0005_opportunity_location_search_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1794227856000,
+      "tag": "0006_deployment_source_ownership",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1794292077735,
+      "tag": "0007_opportunity_details",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1794300000000,
+      "tag": "0008_automatic_discovery_publication",
+      "breakpoints": true
     }
   ]
 }

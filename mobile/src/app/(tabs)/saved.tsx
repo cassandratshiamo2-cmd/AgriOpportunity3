@@ -14,6 +14,8 @@ import type { Opportunity } from '@/components/opportunity-card';
 import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { authenticatedApiRequest } from '@/services/api';
+import { referenceOpportunities } from '@/data/reference-opportunities';
+import { getReferenceSavedIds, toggleReferenceSavedId } from '@/services/reference-saved-store';
 
 type SavedResponse = {
   items: { savedAt: string; opportunity: Opportunity }[];
@@ -47,17 +49,38 @@ export default function SavedOpportunitiesScreen() {
   const [reloadKey, setReloadKey] = useState(0);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
-  const isLoading = Boolean(user) &&
+  const [sampleSavedOwnerId, setSampleSavedOwnerId] = useState<string | null>(null);
+  const [sampleSavedIds, setSampleSavedIds] = useState<string[]>([]);
+  const ownerId = user?.id ?? 'demo';
+  const isLoading = sampleSavedOwnerId !== ownerId || Boolean(user) &&
     (request?.ownerId !== user?.id || request?.status !== 'ready');
   const isError = Boolean(user && request?.ownerId === user.id && request.status === 'error');
-  const savedItems = user && request?.ownerId === user.id && request.status === 'ready'
+  const remoteSavedItems = user && request?.ownerId === user.id && request.status === 'ready'
     ? request.items
     : [];
+  const savedItems = [
+    ...remoteSavedItems,
+    ...(sampleSavedOwnerId === ownerId
+      ? referenceOpportunities
+          .filter((opportunity) => sampleSavedIds.includes(opportunity.id))
+          .map((opportunity) => ({ savedAt: '', opportunity }))
+      : []),
+  ];
   const requestError = isError ? request?.error : null;
 
   useEffect(() => {
     let active = true;
-    if (!user) return;
+    void getReferenceSavedIds(ownerId).then((ids) => {
+      if (active) {
+        setSampleSavedOwnerId(ownerId);
+        setSampleSavedIds(ids);
+      }
+    });
+    if (!user) {
+      return () => {
+        active = false;
+      };
+    }
 
     void authenticatedApiRequest<SavedResponse>('/saved-opportunities')
       .then(({ items }) => {
@@ -87,9 +110,25 @@ export default function SavedOpportunitiesScreen() {
     return () => {
       active = false;
     };
-  }, [reloadKey, user]);
+  }, [ownerId, reloadKey, user]);
 
   async function removeSaved(opportunity: Opportunity) {
+    if (opportunity.isSample) {
+      setRemovingId(opportunity.id);
+      setRemoveError(null);
+      try {
+        const ids = await toggleReferenceSavedId(ownerId, opportunity.id);
+        setSampleSavedOwnerId(ownerId);
+        setSampleSavedIds(ids);
+      } catch (error) {
+        setRemoveError(
+          error instanceof Error ? error.message : 'Unable to remove the sample listing.',
+        );
+      } finally {
+        setRemovingId(null);
+      }
+      return;
+    }
     if (!user) return;
     setRemovingId(opportunity.id);
     setRemoveError(null);
@@ -131,7 +170,7 @@ export default function SavedOpportunitiesScreen() {
               ? 'Loading saved opportunities…'
               : user
                 ? `${savedItems.length} ${savedItems.length === 1 ? 'opportunity' : 'opportunities'} saved`
-                : 'Sign in to view your saved opportunities'}
+                : `${savedItems.length} sample ${savedItems.length === 1 ? 'listing' : 'listings'} saved on this device`}
           </Text>
         </View>
 
@@ -140,23 +179,7 @@ export default function SavedOpportunitiesScreen() {
             <ActivityIndicator color={AgriColors.success} />
             <Text style={styles.stateText}>Loading your saved opportunities…</Text>
           </View>
-        ) : !user ? (
-          <View style={styles.centeredState}>
-            <View style={styles.emptyIconBox}>
-              <BookmarkIcon />
-            </View>
-            <Text style={styles.emptyTitle}>Sign in to view saved opportunities</Text>
-            <Text style={styles.emptyMessage}>
-              Saved opportunities are private to your account.
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => router.push('/login')}
-              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
-              <Text style={styles.primaryButtonText}>Log in</Text>
-            </Pressable>
-          </View>
-        ) : isError ? (
+        ) : isError && savedItems.length === 0 ? (
           <View style={styles.centeredState}>
             <Text style={styles.errorTitle}>Saved opportunities unavailable</Text>
             <Text accessibilityLiveRegion="polite" style={styles.errorMessage}>
@@ -187,6 +210,11 @@ export default function SavedOpportunitiesScreen() {
             {removeError ? (
               <Text accessibilityLiveRegion="polite" style={styles.removeError}>
                 {removeError}
+              </Text>
+            ) : null}
+            {isError ? (
+              <Text accessibilityLiveRegion="polite" style={styles.removeError}>
+                Saved database opportunities could not be loaded: {requestError}
               </Text>
             ) : null}
             {savedItems.map(({ opportunity }) => (
@@ -230,13 +258,19 @@ function SavedOpportunityCard({
         </View>
         <View style={styles.cardCopy}>
           <Text style={styles.category}>{opportunity.category.toUpperCase()}</Text>
+          {opportunity.isSample ? (
+            <Text style={styles.sampleLabel}>SAMPLE / REFERENCE</Text>
+          ) : null}
           <Text numberOfLines={2} style={styles.cardTitle}>{opportunity.title}</Text>
           <Text numberOfLines={1} style={styles.organisation}>{opportunity.organisation}</Text>
           <Text numberOfLines={1} style={styles.location}>{opportunity.location}</Text>
         </View>
       </Pressable>
       <View style={styles.cardFooter}>
-        <Text style={styles.closingDate}>Closes {formatClosingDate(opportunity.closingDate)}</Text>
+        <Text style={styles.closingDate}>
+          {opportunity.isSample ? 'Unverified sample date:' : 'Closes'}
+          {' '}{formatClosingDate(opportunity.closingDate)}
+        </Text>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Remove ${opportunity.title} from saved`}
@@ -433,6 +467,13 @@ const styles = StyleSheet.create({
     fontSize: 7,
     fontWeight: '700',
     letterSpacing: 0.7,
+  },
+  sampleLabel: {
+    marginTop: 3,
+    color: '#93652D',
+    fontSize: 6,
+    fontWeight: '800',
+    letterSpacing: 0.3,
   },
   cardTitle: {
     marginTop: 3,

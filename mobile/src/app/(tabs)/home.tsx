@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AppState,
   ActivityIndicator,
   Pressable,
   ScrollView,
@@ -15,17 +16,34 @@ import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { apiRequest, authenticatedApiRequest } from '@/services/api';
 import type { Opportunity } from '@/components/opportunity-card';
+import {
+  referenceOpportunities,
+} from '@/data/reference-opportunities';
+import { toggleReferenceSavedId, getReferenceSavedIds } from '@/services/reference-saved-store';
 
-const categories = ['Bursary', 'Internship'] as const;
+const categories = [
+  { label: 'Bursaries', value: 'Bursary' },
+  { label: 'Internships', value: 'Internship' },
+  { label: 'Learnerships', value: 'Learnership' },
+  { label: 'Graduate Placements', value: 'Graduate placement' },
+  { label: 'Programmes', value: 'Programme' },
+  { label: 'Jobs', value: 'Job' },
+] as const;
 const DEADLINE_WINDOW_DAYS = 7;
 
 type ProfileResponse = {
   profile: {
     fullName: string;
+    educationLevel: string | null;
+    fieldOfStudy: string | null;
+    institution: string | null;
+    interests: string[];
+    skills: string[];
+    location: string | null;
   };
 };
 type RecommendationResponse = {
-  items: { opportunity: Opportunity; matchReasons: string[] }[];
+  items: { opportunity: Opportunity; matchScore: number; matchReasons: string[] }[];
 };
 type OpportunitiesResponse = {
   items: Opportunity[];
@@ -34,6 +52,14 @@ type SavedResponse = {
   items: { opportunity: Opportunity }[];
 };
 type ListingState = 'loading' | 'ready' | 'error';
+const refreshIntervalMs = 5 * 60 * 1_000;
+
+function getTimeGreeting(date = new Date()): string {
+  const hour = date.getHours();
+  if (hour < 5 || hour >= 18) return 'GOOD EVENING';
+  if (hour < 12) return 'GOOD MORNING';
+  return 'GOOD AFTERNOON';
+}
 
 function isApiError(error: unknown, status: number): boolean {
   return typeof error === 'object' && error !== null && 'status' in error &&
@@ -64,21 +90,64 @@ function formatClosingDate(value: string): string {
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, profileRevision } = useAuth();
+  const [greeting, setGreeting] = useState(getTimeGreeting);
   const [search, setSearch] = useState('');
   const [firstName, setFirstName] = useState('');
   const [recommendations, setRecommendations] = useState<Opportunity[]>([]);
   const [closingSoon, setClosingSoon] = useState<Opportunity[]>([]);
   const [savedIds, setSavedIds] = useState<string[]>([]);
+  const [sampleSavedIds, setSampleSavedIds] = useState<string[]>([]);
+  const [sampleSavedOwnerId, setSampleSavedOwnerId] = useState<string | null>(null);
   const [deadlineCount, setDeadlineCount] = useState(0);
   const [recommendationState, setRecommendationState] = useState<ListingState>('loading');
   const [closingState, setClosingState] = useState<ListingState>('loading');
+  const [recommendationError, setRecommendationError] = useState<string | null>(null);
+  const [profileIncomplete, setProfileIncomplete] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [closingError, setClosingError] = useState<string | null>(null);
   const [savedError, setSavedError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [busySaveId, setBusySaveId] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const savedSet = useMemo(() => new Set(savedIds), [savedIds]);
+  const savedOwnerId = user?.id ?? 'demo';
+  const savedSet = useMemo(
+    () => new Set([
+      ...savedIds,
+      ...(sampleSavedOwnerId === savedOwnerId ? sampleSavedIds : []),
+    ]),
+    [sampleSavedIds, sampleSavedOwnerId, savedIds, savedOwnerId],
+  );
+  const visibleRecommendations = user ? recommendations : referenceOpportunities;
+  const visibleRecommendationState = user ? recommendationState : 'ready';
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') setGreeting(getTimeGreeting());
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void getReferenceSavedIds(savedOwnerId).then((ids) => {
+      if (active) {
+        setSampleSavedIds(ids);
+        setSampleSavedOwnerId(savedOwnerId);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [savedOwnerId]);
+
+  useEffect(() => {
+    const interval = setInterval(
+      () => setReloadKey((value) => value + 1),
+      refreshIntervalMs,
+    );
+    return () => clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -89,25 +158,51 @@ export default function HomeScreen() {
         if (!active) return;
         const name = profile.fullName.trim().split(/\s+/)[0] ?? '';
         setFirstName(name);
+        setProfileIncomplete(
+          !profile.educationLevel ||
+          !profile.fieldOfStudy ||
+          !(
+            profile.institution ||
+            profile.interests.length > 0 ||
+            profile.skills.length > 0 ||
+            profile.location
+          ),
+        );
         setProfileError(null);
       })
       .catch((error: unknown) => {
         if (!active) return;
-        setProfileError(
-          isApiError(error, 404)
-            ? 'Complete your profile to personalize opportunity recommendations.'
-            : error instanceof Error ? error.message : 'Your profile could not be loaded.',
-        );
+        if (isApiError(error, 404)) {
+          setProfileIncomplete(true);
+          setProfileError('Complete your profile to personalize opportunity recommendations.');
+          return;
+        }
+        setProfileError(error instanceof Error ? error.message : 'Your profile could not be loaded.');
       });
 
     void authenticatedApiRequest<RecommendationResponse>('/opportunities/recommended')
       .then(({ items }) => {
         if (!active) return;
-        setRecommendations(items.map(({ opportunity }) => opportunity));
+        setRecommendations(items.map(({ opportunity, matchScore, matchReasons }) => ({
+          ...opportunity,
+          matchScore,
+          matchReasons,
+        })));
+        setRecommendationError(null);
         setRecommendationState('ready');
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!active) return;
+        if (isApiError(error, 404)) {
+          setRecommendations([]);
+          setProfileIncomplete(true);
+          setRecommendationError('Complete your profile to see personalized recommendations.');
+          setRecommendationState('ready');
+          return;
+        }
+        setRecommendationError(
+          error instanceof Error ? error.message : 'Recommendations could not be loaded.',
+        );
         setRecommendationState('error');
       });
 
@@ -127,7 +222,7 @@ export default function HomeScreen() {
     return () => {
       active = false;
     };
-  }, [reloadKey, user]);
+  }, [profileRevision, reloadKey, user]);
 
   useEffect(() => {
     let active = true;
@@ -141,10 +236,16 @@ export default function HomeScreen() {
       .then(({ items }) => {
         if (!active) return;
         setClosingSoon(items);
+        setClosingError(null);
         setClosingState('ready');
       })
-      .catch(() => {
-        if (active) setClosingState('error');
+      .catch((error: unknown) => {
+        if (active) {
+          setClosingError(
+            error instanceof Error ? error.message : 'Closing dates could not be loaded.',
+          );
+          setClosingState('error');
+        }
       });
 
     return () => {
@@ -162,11 +263,26 @@ export default function HomeScreen() {
 
   const retry = useCallback(() => {
     setRecommendationState('loading');
+    setRecommendationError(null);
     setClosingState('loading');
     setReloadKey((value) => value + 1);
   }, []);
 
   async function toggleSaved(opportunity: Opportunity) {
+    if (opportunity.isSample) {
+      setBusySaveId(opportunity.id);
+      setSaveError(null);
+      try {
+        const ids = await toggleReferenceSavedId(savedOwnerId, opportunity.id);
+        setSampleSavedIds(ids);
+        setSampleSavedOwnerId(savedOwnerId);
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : 'Unable to save this sample listing.');
+      } finally {
+        setBusySaveId(null);
+      }
+      return;
+    }
     if (!user) {
       setSaveError('Sign in to save opportunities.');
       return;
@@ -222,9 +338,13 @@ export default function HomeScreen() {
           </View>
 
           <View style={styles.greeting}>
-            <Text style={styles.eyebrow}>GOOD MORNING,</Text>
+            <Text style={styles.eyebrow}>{greeting},</Text>
             <Text style={styles.title}>Hi, {firstName || 'there'}!</Text>
-            <Text style={styles.subtitle}>Here are opportunities picked for your goals.</Text>
+            <Text style={styles.subtitle}>
+              {user
+                ? 'Here are opportunities picked for your goals.'
+                : 'Browse sample/reference listings from the original catalogue.'}
+            </Text>
           </View>
 
           <View style={styles.searchBox}>
@@ -251,6 +371,17 @@ export default function HomeScreen() {
                 <Text style={styles.searchSubmitText}>Go</Text>
               </Pressable>
             ) : null}
+            {user && profileIncomplete ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push('/profile-setup')}
+                style={({ pressed }) => [styles.profilePrompt, pressed && styles.pressed]}>
+                <Text style={styles.profilePromptText}>
+                  Add your education, interests, and experience to improve your matches.
+                </Text>
+                <Text style={styles.profilePromptAction}>Complete profile ›</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
 
@@ -258,8 +389,12 @@ export default function HomeScreen() {
           <View style={styles.section}>
             <View style={styles.sectionHeading}>
               <View>
-                <Text style={styles.eyebrowLight}>PERSONALISED</Text>
-                <Text style={styles.sectionTitle}>Matched for You</Text>
+                <Text style={styles.eyebrowLight}>
+                  {user ? 'PERSONALISED' : 'SAMPLE LISTINGS'}
+                </Text>
+                <Text style={styles.sectionTitle}>
+                  {user ? 'Matched for You' : 'Reference catalogue'}
+                </Text>
               </View>
               <Pressable
                 accessibilityRole="button"
@@ -271,7 +406,7 @@ export default function HomeScreen() {
 
             {!user ? (
               <Text style={styles.inlineNotice}>
-                Sign in to see recommendations tailored to your profile.
+                Demo catalogue only. Sign in and complete your profile for personalized matches.
               </Text>
             ) : null}
             {profileError ? (
@@ -280,22 +415,25 @@ export default function HomeScreen() {
               </Text>
             ) : null}
 
-            {!user ? null : recommendationState === 'loading' ? (
+            {visibleRecommendationState === 'loading' ? (
               <View style={styles.feedbackCard}>
                 <ActivityIndicator color={AgriColors.forest} />
                 <Text style={styles.feedbackText}>Finding opportunities for you…</Text>
               </View>
-            ) : recommendationState === 'error' ? (
+            ) : visibleRecommendationState === 'error' ? (
               <RequestFeedback
                 title="Recommendations are unavailable"
+                message={recommendationError ?? 'Your recommendations could not be loaded.'}
                 actionLabel="Try again"
                 onAction={retry}
               />
-            ) : recommendations.length === 0 ? (
+            ) : visibleRecommendations.length === 0 ? (
               <View style={styles.feedbackCard}>
                 <Text style={styles.feedbackTitle}>No matched opportunities yet</Text>
                 <Text style={styles.feedbackText}>
-                  Published opportunities that match your profile will appear here.
+                  {user
+                    ? 'No published opportunities match your profile yet. Browse all current listings or update your profile.'
+                    : 'Published opportunities that match your profile will appear here.'}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
@@ -309,7 +447,7 @@ export default function HomeScreen() {
                 horizontal
                 contentContainerStyle={styles.horizontalCards}
                 showsHorizontalScrollIndicator={false}>
-                {recommendations.slice(0, 8).map((opportunity) => (
+                {visibleRecommendations.slice(0, 8).map((opportunity) => (
                   <DashboardOpportunityCard
                     key={opportunity.id}
                     opportunity={opportunity}
@@ -325,20 +463,37 @@ export default function HomeScreen() {
           <View style={styles.categorySection}>
             <Text style={styles.sectionTitle}>Explore by category</Text>
             <View style={styles.categoryGrid}>
-              {categories.map((category, index) => (
+              {categories.map((category) => (
                 <Pressable
-                  key={category}
+                  key={category.value}
                   accessibilityRole="button"
-                  onPress={() => openExplore({ category })}
+                  onPress={() => openExplore({ category: category.value })}
                   style={({ pressed }) => [styles.categoryItem, pressed && styles.pressed]}>
                   <View style={styles.categoryIcon}>
-                    {index === 0 ? <GraduationIcon /> : <BriefcaseIcon />}
+                    {category.value === 'Bursary' ? <GraduationIcon /> : <BriefcaseIcon />}
                   </View>
-                  <Text style={styles.categoryLabel}>{category}</Text>
+                  <Text style={styles.categoryLabel}>{category.label}</Text>
                 </Pressable>
               ))}
             </View>
           </View>
+
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push('/agri-path')}
+            style={({ pressed }) => [styles.agriPathCard, pressed && styles.pressed]}>
+            <View style={styles.agriPathMark}>
+              <Text style={styles.agriPathMarkText}>AP</Text>
+            </View>
+            <View style={styles.agriPathCopy}>
+              <Text style={styles.agriPathEyebrow}>CAREER JOURNEYS</Text>
+              <Text style={styles.agriPathTitle}>Explore AgriPath</Text>
+              <Text style={styles.agriPathSubtitle}>
+                Turn your agricultural interests into practical next steps.
+              </Text>
+            </View>
+            <Text style={styles.agriPathArrow}>›</Text>
+          </Pressable>
 
           <View style={styles.deadlineBanner}>
             <View style={styles.bellBox}>
@@ -350,10 +505,12 @@ export default function HomeScreen() {
                   `${deadlineCount} ${deadlineCount === 1 ? 'deadline' : 'deadlines'} coming up`}
               </Text>
               <Text style={styles.deadlineSubtitle}>
-                {savedError ? 'Your saved opportunities could not be checked.' :
+                {savedError ?? 'Your saved opportunities could not be checked.'}
+                {!savedError ? (
                   deadlineCount > 0
-                    ? 'Saved opportunities need your attention.'
-                    : 'Save opportunities to keep track of their closing dates.'}
+                    ? ' Saved opportunities need your attention.'
+                    : ' Save opportunities to keep track of their closing dates.'
+                ) : null}
               </Text>
             </View>
             <Text style={styles.bannerArrow}>›</Text>
@@ -383,6 +540,8 @@ export default function HomeScreen() {
             ) : closingState === 'error' ? (
               <RequestFeedback
                 title="Closing dates are unavailable"
+                message={closingError ??
+                  'Current closing dates could not be loaded. Check your connection and try again.'}
                 actionLabel="Try again"
                 onAction={retry}
               />
@@ -413,17 +572,19 @@ export default function HomeScreen() {
 
 function RequestFeedback({
   title,
+  message,
   actionLabel,
   onAction,
 }: {
   title: string;
+  message: string;
   actionLabel: string;
   onAction: () => void;
 }) {
   return (
     <View style={styles.feedbackCard}>
       <Text style={styles.feedbackTitle}>{title}</Text>
-      <Text style={styles.feedbackText}>Check your connection and try again.</Text>
+      <Text style={styles.feedbackText}>{message}</Text>
       <Pressable
         accessibilityRole="button"
         onPress={onAction}
@@ -460,13 +621,21 @@ function DashboardOpportunityCard({
             {opportunity.category === 'Bursary' ? <GraduationIcon /> : <BriefcaseIcon />}
           </View>
           <View style={styles.matchCopy}>
-            <View style={styles.matchMeta}>
+                <View style={styles.matchMeta}>
               <Text style={styles.opportunityCategory}>{opportunity.category.toUpperCase()}</Text>
             </View>
             <Text numberOfLines={2} style={styles.opportunityTitle}>{opportunity.title}</Text>
             <Text numberOfLines={1} style={styles.opportunityOrganisation}>
               {opportunity.organisation}
             </Text>
+            {opportunity.matchReasons?.length ? (
+              <Text style={styles.matchReason}>
+                {opportunity.matchReasons.join(' ')}
+              </Text>
+            ) : null}
+            {opportunity.isSample ? (
+              <Text style={styles.sampleLabel}>SAMPLE / REFERENCE</Text>
+            ) : null}
           </View>
         </Pressable>
         <View style={styles.saveButtonWrap}>
@@ -476,9 +645,18 @@ function DashboardOpportunityCard({
       <View style={styles.cardFooter}>
         <View style={styles.closingMeta}>
           <CalendarIcon />
-          <Text style={styles.closingText}>Closes {formatClosingDate(opportunity.closingDate)}</Text>
+          <Text style={styles.closingText}>
+            {opportunity.isSample ? 'Unverified sample date:' : 'Closes'}
+            {' '}{formatClosingDate(opportunity.closingDate)}
+          </Text>
         </View>
-        <Text style={styles.matchLabel}>Profile match</Text>
+        <Text style={styles.matchLabel}>
+          {opportunity.isSample && opportunity.matchScore === undefined
+            ? 'Sample listing'
+            : opportunity.matchScore === undefined
+              ? 'Profile match'
+            : `${opportunity.matchScore}% match`}
+        </Text>
       </View>
     </View>
   );
@@ -524,7 +702,10 @@ function DashboardClosingCard({
       <View style={styles.closingFooter}>
         <View style={styles.closingMeta}>
           <CalendarIcon />
-          <Text style={styles.closingText}>Closes {formatClosingDate(opportunity.closingDate)}</Text>
+          <Text style={styles.closingText}>
+            {opportunity.isSample ? 'Unverified sample date:' : 'Closes'}
+            {' '}{formatClosingDate(opportunity.closingDate)}
+          </Text>
         </View>
       </View>
     </View>
@@ -843,6 +1024,29 @@ const styles = StyleSheet.create({
     fontSize: 8,
     lineHeight: 11,
   },
+  matchReason: {
+    marginTop: 4,
+    color: AgriColors.muted,
+    fontSize: 9,
+    lineHeight: 13,
+  },
+  profilePrompt: {
+    marginBottom: 8,
+    padding: 11,
+    borderRadius: 10,
+    backgroundColor: '#E8F1DB',
+  },
+  profilePromptText: {
+    color: AgriColors.text,
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  profilePromptAction: {
+    marginTop: 5,
+    color: AgriColors.success,
+    fontSize: 11,
+    fontWeight: '700',
+  },
   saveButtonWrap: {
     marginLeft: 4,
   },
@@ -913,17 +1117,53 @@ const styles = StyleSheet.create({
     fontSize: 7,
     fontWeight: '700',
   },
+  sampleLabel: {
+    marginTop: 4,
+    color: '#93652D',
+    fontSize: 7,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
   categorySection: {
     marginTop: 1,
     marginBottom: 16,
   },
+  agriPathCard: {
+    minHeight: 75,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    backgroundColor: AgriColors.paper,
+    marginBottom: 16,
+  },
+  agriPathMark: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#EAF2E6',
+  },
+  agriPathMarkText: { color: AgriColors.success, fontSize: 10, fontWeight: '900' },
+  agriPathCopy: { flex: 1 },
+  agriPathEyebrow: { color: AgriColors.success, fontSize: 7, fontWeight: '800', letterSpacing: 0.6 },
+  agriPathTitle: { color: AgriColors.text, fontSize: 11, fontWeight: '800', marginTop: 2 },
+  agriPathSubtitle: { color: AgriColors.muted, fontSize: 8, lineHeight: 12, marginTop: 3 },
+  agriPathArrow: { color: AgriColors.muted, fontSize: 22 },
   categoryGrid: {
     marginTop: 10,
     flexDirection: 'row',
-    justifyContent: 'space-around',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 12,
   },
   categoryItem: {
-    minWidth: 74,
+    width: '31%',
+    minWidth: 0,
     alignItems: 'center',
     gap: 5,
   },
@@ -945,6 +1185,8 @@ const styles = StyleSheet.create({
   categoryLabel: {
     color: AgriColors.muted,
     fontSize: 8,
+    lineHeight: 11,
+    textAlign: 'center',
   },
   graduationIcon: {
     width: 18,

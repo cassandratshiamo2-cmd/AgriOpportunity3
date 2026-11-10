@@ -9,7 +9,9 @@
     "dev:web": "tsx src/dev.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/src/server.js",
-    "test": "node --import tsx --test test/auth.test.ts test/discovery-validation.test.ts",
+    "db:verify-identity": "tsx scripts/verify-neon-identity.ts",
+    "test": "node --import tsx --test test/auth.test.ts test/error-handler.test.ts test/discovery-validation.test.ts test/discovery-source-config.test.ts test/discovery-expiry.test.ts test/html-discovery-adapter.test.ts test/discovery-publishing.test.ts test/discovery-pipeline.test.ts test/opportunity-query.test.ts test/opportunity-matching.test.ts test/opportunity-recommendations-route.test.ts test/opportunity-schema-migration.test.ts test/discovery-scheduler.test.ts test/neon-identity-verification.test.ts test/opportunity-write-routes.test.ts test/demo-opportunity-assessment.test.ts test/feed-discovery-adapter.test.ts test/discovery-e2e-harness.test.ts test/discovery-decision.test.ts test/automatic-publishing-config.test.ts test/automatic-discovery-integration.test.ts test/web-cors-dev-origin.test.ts",
+    "test:discovery-safe": "node --import tsx --test test/discovery-source-config.test.ts test/discovery-expiry.test.ts test/html-discovery-adapter.test.ts test/discovery-publishing.test.ts test/discovery-pipeline.test.ts test/neon-identity-verification.test.ts test/demo-opportunity-assessment.test.ts test/feed-discovery-adapter.test.ts test/discovery-e2e-harness.test.ts test/discovery-decision.test.ts test/automatic-publishing-config.test.ts test/automatic-discovery-integration.test.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "admin:promote": "tsx scripts/promote-admin.ts"
@@ -20,13 +22,17 @@
   "type": "module",
   "dependencies": {
     "argon2": "^0.45.2",
+    "cheerio": "^1.2.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.3",
     "jose": "^6.2.15",
+    "mammoth": "^1.13.0",
+    "pdf-parse": "^1.1.1",
     "pg": "^8.23.1",
+    "robots-parser": "^3.0.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

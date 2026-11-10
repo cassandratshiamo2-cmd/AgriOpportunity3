@@ -43,8 +43,7 @@ if (mode === 'http') {
   process.env.WEB_HTTPS_PORT ??= '3443';
   process.env.WEB_HTTPS_CERT_FILE = certificateFile;
   process.env.WEB_HTTPS_KEY_FILE = keyFile;
-  process.env.WEB_ORIGIN ??= 'https://localhost:8082';
-  process.env.WEB_ADDITIONAL_ORIGINS ??= 'https://localhost:8085';
+  process.env.WEB_ORIGIN ??= 'http://localhost:8081';
   process.env.WEB_COOKIE_SAME_SITE ??= 'lax';
 }
 

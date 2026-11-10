@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -12,7 +12,12 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AgriColors } from '@/constants/agrio-design';
+import { useAuth } from '@/services/auth-context';
 import { authenticatedApiRequest } from '@/services/api';
+import {
+  createProfileSetupSubmitHandler,
+  getProfileSetupInterests,
+} from '@/services/profile-setup-submission';
 
 const educationLevels = [
   'Secondary school',
@@ -22,6 +27,15 @@ const educationLevels = [
   'Honours degree',
   'Postgraduate',
   'Other',
+];
+
+const opportunityCategories = [
+  'Bursary',
+  'Internship',
+  'Learnership',
+  'Graduate placement',
+  'Programme',
+  'Job',
 ];
 
 const skillOptions = [
@@ -62,13 +76,19 @@ type Profile = {
 type ProfileResponse = { profile: Profile };
 
 export default function ProfileSetupScreen() {
+  const { profileUpdated } = useAuth();
   const [educationLevel, setEducationLevel] = useState('');
+  const [institution, setInstitution] = useState('');
   const [fieldOfStudy, setFieldOfStudy] = useState('');
   const [skills, setSkills] = useState<string[]>([]);
+  const [customSkill, setCustomSkill] = useState('');
   const [interests, setInterests] = useState<string[]>([]);
-  const [opportunityType, setOpportunityType] = useState(opportunityTypes[0]);
+  const [customInterest, setCustomInterest] = useState('');
+  const [selectedOpportunityTypes, setSelectedOpportunityTypes] = useState<string[]>([
+    opportunityTypes[0],
+  ]);
   const [location, setLocation] = useState('');
-  const [openPicker, setOpenPicker] = useState<'education' | 'type' | null>(null);
+  const [openPicker, setOpenPicker] = useState<'education' | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -81,9 +101,18 @@ export default function ProfileSetupScreen() {
       .then(({ profile }) => {
         if (!active) return;
         setEducationLevel(profile.educationLevel ?? '');
+        setInstitution(profile.institution ?? '');
         setFieldOfStudy(profile.fieldOfStudy ?? '');
         setSkills(profile.skills);
-        setInterests(profile.interests);
+        const selectedCategories = profile.interests.filter((interest) =>
+          opportunityCategories.includes(interest),
+        );
+        setSelectedOpportunityTypes(selectedCategories.length
+          ? selectedCategories
+          : [opportunityTypes[0]]);
+        setInterests(profile.interests.filter((interest) =>
+          !opportunityCategories.includes(interest),
+        ));
         setLocation(profile.location ?? '');
         setMessage(null);
       })
@@ -106,37 +135,60 @@ export default function ProfileSetupScreen() {
     update(values.includes(value) ? values.filter((item) => item !== value) : [...values, value]);
   }
 
-  async function findMatches() {
-    if (!educationLevel || !fieldOfStudy.trim()) {
-      setMessage('Add your education level and field of study to continue.');
-      return;
-    }
+  function toggleOpportunityType(value: string) {
+    setSelectedOpportunityTypes((current) => {
+      if (value === opportunityTypes[0]) {
+        return current.includes(value) ? [] : [value];
+      }
+      const selected = current.filter((item) => item !== opportunityTypes[0]);
+      return selected.includes(value)
+        ? selected.filter((item) => item !== value)
+        : [...selected, value];
+    });
+  }
 
-    setIsSaving(true);
-    setMessage(null);
-    try {
-      await authenticatedApiRequest('/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          educationLevel,
-          fieldOfStudy: fieldOfStudy.trim(),
-          skills,
-          interests,
-          location: location.trim() || null,
-        }),
-      });
-      router.replace({
-        pathname: '/(tabs)/explore',
-        params: {
-          recommended: 'true',
-          ...(opportunityType !== opportunityTypes[0] ? { category: opportunityType } : {}),
-        },
-      });
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Unable to save your profile.');
-    } finally {
-      setIsSaving(false);
+  function addCustomValue(
+    value: string,
+    values: string[],
+    update: (next: string[]) => void,
+    clear: (next: string) => void,
+  ) {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    if (!values.some((item) => item.toLocaleLowerCase() === trimmed.toLocaleLowerCase())) {
+      update([...values, trimmed]);
     }
+    clear('');
+  }
+
+  const submitProfile = useMemo(
+    () => createProfileSetupSubmitHandler({
+      save: (payload) => authenticatedApiRequest<{
+        profile: Profile;
+        completion: number;
+      }>('/profile', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+      setSaving: setIsSaving,
+      setMessage,
+      onSaved: () => {
+        profileUpdated();
+        router.replace('/(tabs)/home');
+      },
+    }),
+    [profileUpdated],
+  );
+
+  function findMatches() {
+    void submitProfile({
+      educationLevel,
+      institution,
+      fieldOfStudy,
+      skills,
+      interests: getProfileSetupInterests(interests, selectedOpportunityTypes),
+      location,
+    });
   }
 
   if (isLoading) {
@@ -237,6 +289,22 @@ export default function ProfileSetupScreen() {
           </View>
 
           <View style={styles.fieldGroup}>
+            <Text style={styles.label}>Institution</Text>
+            <TextInput
+              accessibilityLabel="Institution"
+              autoCapitalize="words"
+              value={institution}
+              onChangeText={setInstitution}
+              placeholder="e.g. University of Pretoria"
+              placeholderTextColor={AgriColors.muted}
+              style={styles.input}
+            />
+            <Text style={styles.institutionHelper}>
+              Optional; this helps improve match relevance.
+            </Text>
+          </View>
+
+          <View style={styles.fieldGroup}>
             <Text style={styles.label}>Qualification or field of study</Text>
             <TextInput
               accessibilityLabel="Qualification or field of study"
@@ -251,10 +319,10 @@ export default function ProfileSetupScreen() {
           <View style={styles.fieldGroup}>
             <View style={styles.labelRow}>
               <Text style={styles.label}>Skills</Text>
-              <Text style={styles.helper}>Select all that apply</Text>
+              <Text style={styles.helper}>Choose any or add your own</Text>
             </View>
             <View style={styles.chipList}>
-              {skillOptions.map((skill) => (
+              {[...new Set([...skillOptions, ...skills])].map((skill) => (
                 <ChoiceChip
                   key={skill}
                   label={skill}
@@ -263,12 +331,34 @@ export default function ProfileSetupScreen() {
                 />
               ))}
             </View>
+            <View style={styles.customChoiceRow}>
+              <TextInput
+                accessibilityLabel="Add your own skill"
+                value={customSkill}
+                onChangeText={setCustomSkill}
+                onSubmitEditing={() => addCustomValue(customSkill, skills, setSkills, setCustomSkill)}
+                returnKeyType="done"
+                placeholder="Write your own skill"
+                placeholderTextColor={AgriColors.muted}
+                style={styles.customChoiceInput}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Add skill"
+                onPress={() => addCustomValue(customSkill, skills, setSkills, setCustomSkill)}
+                style={({ pressed }) => [styles.addChoiceButton, pressed && styles.pressed]}>
+                <Text style={styles.addChoiceText}>Add</Text>
+              </Pressable>
+            </View>
           </View>
 
           <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Interests</Text>
+            <View style={styles.labelRow}>
+              <Text style={styles.label}>Interests</Text>
+              <Text style={styles.helper}>Choose any or add your own</Text>
+            </View>
             <View style={styles.chipList}>
-              {interestOptions.map((interest) => (
+              {[...new Set([...interestOptions, ...interests])].map((interest) => (
                 <ChoiceChip
                   key={interest}
                   label={interest}
@@ -277,34 +367,50 @@ export default function ProfileSetupScreen() {
                 />
               ))}
             </View>
+            <View style={styles.customChoiceRow}>
+              <TextInput
+                accessibilityLabel="Add your own interest"
+                value={customInterest}
+                onChangeText={setCustomInterest}
+                onSubmitEditing={() => addCustomValue(
+                  customInterest,
+                  interests,
+                  setInterests,
+                  setCustomInterest,
+                )}
+                returnKeyType="done"
+                placeholder="Write your own interest"
+                placeholderTextColor={AgriColors.muted}
+                style={styles.customChoiceInput}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Add interest"
+                onPress={() => addCustomValue(
+                  customInterest,
+                  interests,
+                  setInterests,
+                  setCustomInterest,
+                )}
+                style={({ pressed }) => [styles.addChoiceButton, pressed && styles.pressed]}>
+                <Text style={styles.addChoiceText}>Add</Text>
+              </Pressable>
+            </View>
           </View>
 
           <View style={styles.fieldGroup}>
             <Text style={styles.label}>Preferred opportunity types</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Preferred opportunity types"
-              onPress={() => setOpenPicker(openPicker === 'type' ? null : 'type')}
-              style={styles.select}>
-              <Text style={styles.selectText}>{opportunityType}</Text>
-              <Text style={styles.chevron}>⌄</Text>
-            </Pressable>
-            {openPicker === 'type' && (
-              <View style={styles.options}>
-                {opportunityTypes.map((type) => (
-                  <Pressable
-                    key={type}
-                    accessibilityRole="button"
-                    onPress={() => {
-                      setOpportunityType(type);
-                      setOpenPicker(null);
-                    }}
-                    style={styles.option}>
-                    <Text style={styles.optionText}>{type}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            )}
+            <Text style={styles.helper}>Select all that apply</Text>
+            <View style={styles.checklist}>
+              {opportunityTypes.map((type) => (
+                <ChecklistOption
+                  key={type}
+                  label={type}
+                  selected={selectedOpportunityTypes.includes(type)}
+                  onPress={() => toggleOpportunityType(type)}
+                />
+              ))}
+            </View>
           </View>
 
           <View style={styles.fieldGroup}>
@@ -330,6 +436,7 @@ export default function ProfileSetupScreen() {
         <View style={styles.footer}>
           <Pressable
             accessibilityRole="button"
+            accessibilityState={{ disabled: isSaving, busy: isSaving }}
             disabled={isSaving}
             onPress={() => void findMatches()}
             style={({ pressed }) => [styles.submitButton, pressed && styles.pressed]}>
@@ -365,6 +472,29 @@ function ChoiceChip({
       style={[styles.chip, selected && styles.chipSelected]}>
       {selected ? <Text style={styles.checkmark}>✓</Text> : null}
       <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function ChecklistOption({
+  label,
+  selected,
+  onPress,
+}: {
+  label: string;
+  selected: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: selected }}
+      onPress={onPress}
+      style={({ pressed }) => [styles.checklistOption, pressed && styles.pressed]}>
+      <View style={[styles.checkbox, selected && styles.checkboxSelected]}>
+        {selected ? <Text style={styles.checkboxCheck}>✓</Text> : null}
+      </View>
+      <Text style={styles.checklistLabel}>{label}</Text>
     </Pressable>
   );
 }
@@ -579,6 +709,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
   },
+  institutionHelper: {
+    marginTop: 6,
+    color: AgriColors.muted,
+    fontSize: 11,
+  },
   options: {
     marginTop: 4,
     borderRadius: 10,
@@ -602,6 +737,77 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 7,
+  },
+  checklist: {
+    marginTop: 2,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 10,
+    backgroundColor: AgriColors.paper,
+  },
+  checklistOption: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: AgriColors.border,
+  },
+  checkbox: {
+    width: 18,
+    height: 18,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: AgriColors.paper,
+  },
+  checkboxSelected: {
+    borderColor: AgriColors.success,
+    backgroundColor: '#EAF3DF',
+  },
+  checkboxCheck: {
+    color: AgriColors.forest,
+    fontSize: 12,
+    lineHeight: 15,
+    fontWeight: '800',
+  },
+  checklistLabel: {
+    color: AgriColors.text,
+    fontSize: 11,
+  },
+  customChoiceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 9,
+  },
+  customChoiceInput: {
+    minHeight: 40,
+    flex: 1,
+    paddingHorizontal: 11,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    backgroundColor: AgriColors.paper,
+    color: AgriColors.text,
+    fontSize: 11,
+  },
+  addChoiceButton: {
+    minHeight: 40,
+    minWidth: 54,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    backgroundColor: '#EAF3DF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addChoiceText: {
+    color: AgriColors.forest,
+    fontSize: 11,
+    fontWeight: '700',
   },
   chip: {
     minHeight: 30,

@@ -16,6 +16,8 @@ type AuthContextValue = {
   user: AuthUser | null;
   isLoading: boolean;
   error: string | null;
+  profileRevision: number;
+  profileUpdated: () => void;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (input: {
     fullName: string;
@@ -41,6 +43,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [profileRevision, setProfileRevision] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -154,9 +157,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const profileUpdated = useCallback(() => {
+    setProfileRevision((revision) => revision + 1);
+  }, []);
+
   const value = useMemo(
-    () => ({ user, isLoading, error, signIn, signUp, signOut }),
-    [user, isLoading, error, signIn, signUp, signOut],
+    () => ({
+      user,
+      isLoading,
+      error,
+      profileRevision,
+      profileUpdated,
+      signIn,
+      signUp,
+      signOut,
+    }),
+    [user, isLoading, error, profileRevision, profileUpdated, signIn, signUp, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

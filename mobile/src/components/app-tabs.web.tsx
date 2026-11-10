@@ -29,7 +29,7 @@ export default function AppTabs() {
             <TabButton>Saved</TabButton>
           </TabTrigger>
           <TabTrigger name="alerts" href="/alerts" asChild>
-            <TabButton>Alerts</TabButton>
+            <TabButton>Notifications</TabButton>
           </TabTrigger>
           <TabTrigger name="profile" href="/profile" asChild>
             <TabButton>Profile</TabButton>

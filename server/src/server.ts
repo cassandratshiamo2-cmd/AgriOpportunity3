@@ -6,7 +6,13 @@ import type { Server as NetServer } from 'node:net';
 import app from './app.js';
 import { env } from './config/env.js';
 import { closeDatabasePool } from './db/client.js';
+import {
+  synchronizeDeploymentDiscoverySources,
+  synchronizeDeploymentDiscoverySourcesSafely,
+} from './services/discovery-source-bootstrap.js';
 import { startNotificationScheduler } from './services/notification-service.js';
+import { startScheduledDiscoveryRun } from './services/opportunity-discovery-service.js';
+import { startOpportunityDiscoveryScheduler } from './services/opportunity-discovery-scheduler.js';
 
 const webHttpsServer = env.web.localHttps
   ? createHttpsServer(
@@ -18,6 +24,7 @@ const webHttpsServer = env.web.localHttps
     )
   : undefined;
 const httpServer = createHttpServer(app);
+let stopOpportunityDiscoveryScheduler: (() => Promise<void>) | undefined;
 
 function listen(
   server: NetServer,
@@ -88,7 +95,23 @@ async function startServers(): Promise<void> {
   }
 
   console.log(`AgriOpportunity HTTP API listening on port ${env.port}.`);
+  const initialSourceSync = await synchronizeDeploymentDiscoverySourcesSafely();
+  const deploymentSourceUrls = initialSourceSync.sourceUrls;
+  const ownershipColumnAvailable = initialSourceSync.ownershipColumnAvailable;
   startNotificationScheduler();
+  let useInitialSourceConfiguration = true;
+  stopOpportunityDiscoveryScheduler = startOpportunityDiscoveryScheduler(
+    env.opportunityDiscoveryIntervalMs,
+    async () => {
+      const sourceUrls = useInitialSourceConfiguration
+        ? deploymentSourceUrls
+        : ownershipColumnAvailable
+          ? await synchronizeDeploymentDiscoverySources()
+          : [];
+      useInitialSourceConfiguration = false;
+      await startScheduledDiscoveryRun(env.opportunityDiscoveryIntervalMs, sourceUrls);
+    },
+  );
   if (env.web.localHttps) {
     console.log(
       `AgriOpportunity browser HTTPS API listening on port ${env.web.localHttps.port}.`,
@@ -103,7 +126,10 @@ function shutdown(signal: NodeJS.Signals): void {
   console.log(`${signal} received; shutting down API servers.`);
   const servers = [httpServer, ...(webHttpsServer ? [webHttpsServer] : [])];
   void Promise.all(
-    servers.map(closeServer),
+    [
+      ...servers.map(closeServer),
+      stopOpportunityDiscoveryScheduler?.() ?? Promise.resolve(),
+    ],
   )
     .then(() => closeDatabasePool())
     .then(() => process.exit(0))

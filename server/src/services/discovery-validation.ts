@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { getHtmlDiscoverySource } from './html-discovery-sources.js';
 
 export const discoveryCategories = [
   'Bursary',
@@ -53,14 +54,50 @@ export function isExpiredIsoDate(value: string, today = new Date()): boolean {
 
 export const discoverySourceInputSchema = z.object({
   name: z.string().trim().min(2).max(200),
+  publisherName: z.string().trim().min(2).max(200).nullable().optional(),
   baseUrl: secureUrl,
-  sourceType: z.enum(['api', 'rss', 'manual']),
+  sourceType: z.enum(['api', 'rss', 'html', 'manual']),
   enabled: z.boolean().optional(),
+  paused: z.boolean().optional(),
   accessApproved: z.boolean().optional(),
   termsUrl: secureUrl.nullable().optional(),
+  permissionExpiresAt: z.string().datetime({ offset: true })
+    .transform((value) => new Date(value))
+    .nullable()
+    .optional(),
+  permissionScope: z.array(z.enum([
+    'collection',
+    'republication',
+    'attribution',
+    'polling',
+  ])).optional(),
   accessNotes: z.string().trim().max(4000).nullable().optional(),
   pollIntervalMinutes: z.number().int().min(60).max(10080).optional(),
-}).strict();
+}).strict().superRefine((source, context) => {
+  if (source.sourceType === 'html' && !getHtmlDiscoverySource(source.baseUrl)) {
+    context.addIssue({
+      code: 'custom',
+      path: ['baseUrl'],
+      message: 'HTML sources must use a configured official source page.',
+    });
+  }
+  if (
+    source.accessApproved === true &&
+    (!source.termsUrl ||
+      !source.accessNotes?.trim() ||
+      !source.publisherName?.trim() ||
+      !source.permissionScope?.includes('collection') ||
+      !source.permissionScope.includes('republication') ||
+      !source.permissionScope.includes('attribution') ||
+      !source.permissionScope.includes('polling'))
+  ) {
+    context.addIssue({
+      code: 'custom',
+      path: ['termsUrl'],
+      message: 'Approved sources require HTTPS permission evidence and review notes.',
+    });
+  }
+});
 
 export const discoveryCandidateEditSchema = z.object({
   title: z.string().trim().min(3).max(250).nullable().optional(),
@@ -72,8 +109,12 @@ export const discoveryCandidateEditSchema = z.object({
   educationRequirements: z.array(z.string().trim().min(1).max(250)).max(30).optional(),
   eligibilityRequirements: z.array(z.string().trim().min(1).max(500)).max(50).optional(),
   skillsRequirements: z.array(z.string().trim().min(1).max(150)).max(50).optional(),
+  openingDate: z.string().refine(isValidIsoDate, 'Opening date must be a valid YYYY-MM-DD date.')
+    .nullable().optional(),
   closingDate: z.string().refine(isValidIsoDate, 'Closing date must be a valid YYYY-MM-DD date.')
     .nullable().optional(),
+  fundingBenefits: z.string().trim().max(4000).nullable().optional(),
+  applicationInstructions: z.string().trim().max(4000).nullable().optional(),
   officialApplicationUrl: secureUrl.nullable().optional(),
   reviewNotes: z.string().trim().max(4000).nullable().optional(),
 }).strict().refine((value) => Object.keys(value).length > 0);
@@ -87,6 +128,7 @@ export type CandidateForApproval = {
   closingDate: string | null;
   officialApplicationUrl: string | null;
   sourceUrl: string;
+  advertUrl?: string | null;
 };
 
 export function validateCandidateForApproval(
@@ -118,6 +160,9 @@ export function validateCandidateForApproval(
   }
   if (!secureUrl.safeParse(candidate.sourceUrl).success) {
     errors.push('A valid HTTPS source URL is required.');
+  }
+  if (!candidate.advertUrl || !secureUrl.safeParse(candidate.advertUrl).success) {
+    errors.push('A valid HTTPS advert URL is required.');
   }
   return errors;
 }

@@ -35,11 +35,11 @@
     "typescript": "~6.0.3"
   },
   "scripts": {
-    "start": "expo start",
+    "start": "node ./scripts/start-expo.js",
     "reset-project": "node ./scripts/reset-project.js",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
-    "web": "expo start --web",
+    "android": "node ./scripts/start-expo.js --android",
+    "ios": "node ./scripts/start-expo.js --ios",
+    "web": "node ./scripts/start-expo.js --web",
     "lint": "expo lint"
   },
   "private": true

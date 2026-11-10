@@ -1,211 +1,287 @@
-import { and, asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
-import { Router } from 'express';
+import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
 import { z } from 'zod';
 
 import { getDatabase } from '../db/client.js';
 import {
   opportunities,
-  organizationMemberships,
   profiles,
 } from '../db/schema/index.js';
+import {
+  buildOpportunityLocationVector,
+  buildOpportunitySearchVector,
+} from '../db/schema/opportunity-search.js';
 import { authenticate } from '../middleware/authenticate.js';
-import { recordNewOpportunityNotifications } from '../services/notification-service.js';
-import { escapeLikePattern, getAuthenticatedUserId, parseInteger } from './route-utils.js';
+import { buildOpportunityMatch } from '../services/opportunity-matching.js';
+import {
+  getOpportunityListingSort,
+  opportunityCategorySchema as categorySchema,
+  parseOpportunityListingFilters,
+  type OpportunityListingFilters,
+} from '../services/opportunity-query.js';
+import {
+  getAuthenticatedUserId,
+  parseInteger,
+} from './route-utils.js';
+import { createOpportunityWriteRouter } from './opportunity-write-routes.js';
 
-const categorySchema = z.enum([
-  'Bursary',
-  'Internship',
-  'Learnership',
-  'Graduate placement',
-  'Programme',
-  'Job',
-]);
-
-const opportunityInputSchema = z.object({
-  title: z.string().trim().min(3).max(250),
-  description: z.string().trim().min(10),
-  category: categorySchema,
-  organisation: z.string().trim().min(2).max(200),
-  organizationId: z.string().uuid().nullable().optional(),
-  requirements: z.array(z.string().trim().min(1).max(500)).max(50).default([]),
-  educationRequirements: z.array(z.string().trim().min(1).max(250)).max(30).default([]),
-  eligibilityRequirements: z.array(z.string().trim().min(1).max(500)).max(50).default([]),
-  skillsRequirements: z.array(z.string().trim().min(1).max(150)).max(50).default([]),
-  location: z.string().trim().min(2).max(200),
-  closingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  officialApplicationUrl: z.string().url().refine((value) => new URL(value).protocol === 'https:'),
-  sourceName: z.string().trim().max(200).nullable().optional(),
-  sourceUrl: z.string().url().refine((value) => new URL(value).protocol === 'https:').nullable().optional(),
-  status: z.enum(['draft', 'published', 'closed']).optional(),
-});
-
-const opportunityPatchSchema = opportunityInputSchema.partial().refine(
-  (value) => Object.keys(value).length > 0,
-  'At least one field is required.',
-);
-
-function isValidDate(value: string): boolean {
-  const parsed = new Date(`${value}T00:00:00Z`);
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+function addListingFilters(
+  filters: ReturnType<typeof and>[],
+  parsed: OpportunityListingFilters,
+): void {
+  if (parsed.search) {
+    const vector = buildOpportunitySearchVector({
+      title: opportunities.title,
+      organisation: opportunities.organisation,
+      description: opportunities.description,
+      location: opportunities.location,
+      category: opportunities.category,
+    });
+    const terms = sql`plainto_tsquery('simple', ${parsed.search})`;
+    filters.push(sql`${vector} @@ ${terms}`);
+  }
+  if (parsed.category) {
+    filters.push(eq(opportunities.category, parsed.category));
+  }
+  if (parsed.location) {
+    const locationVector = buildOpportunityLocationVector(opportunities.location);
+    const locationTerms = sql`plainto_tsquery('simple', ${parsed.location})`;
+    filters.push(sql`${locationVector} @@ ${locationTerms}`);
+  }
+  if (parsed.closingAfter) {
+    filters.push(gte(opportunities.closingDate, parsed.closingAfter));
+  }
+  if (parsed.closingBefore) {
+    filters.push(lte(opportunities.closingDate, parsed.closingBefore));
+  }
 }
 
-async function mayManageOpportunity(
-  userId: string,
-  role: 'user' | 'admin',
-  organizationId: string | null,
-): Promise<boolean> {
-  if (role === 'admin') return true;
-  if (!organizationId) return false;
-  const [membership] = await getDatabase()
-    .select({ id: organizationMemberships.id })
-    .from(organizationMemberships)
-    .where(and(
-      eq(organizationMemberships.organizationId, organizationId),
-      eq(organizationMemberships.userId, userId),
-    ))
-    .limit(1);
-  return Boolean(membership);
+export interface PublicOpportunityListStore {
+  list(
+    filters: OpportunityListingFilters,
+    page: number,
+    pageSize: number,
+    sort: NonNullable<ReturnType<typeof getOpportunityListingSort>>,
+  ): Promise<{ items: (typeof opportunities.$inferSelect)[]; total: number }>;
 }
 
-function buildMatchReasons(
-  opportunity: typeof opportunities.$inferSelect,
-  profile: typeof profiles.$inferSelect,
-): string[] {
-  const reasons: string[] = [];
-  const text = [
-    opportunity.category,
-    opportunity.title,
-    opportunity.description,
-    ...opportunity.requirements,
-    ...opportunity.educationRequirements,
-    ...opportunity.skillsRequirements,
-  ].join(' ').toLowerCase();
+type OpportunityProfile = typeof profiles.$inferSelect;
+type OpportunityRecord = typeof opportunities.$inferSelect;
+type ListingSort = NonNullable<ReturnType<typeof getOpportunityListingSort>>;
 
-  if (profile.fieldOfStudy && text.includes(profile.fieldOfStudy.toLowerCase())) {
-    reasons.push(`Related to your field of study: ${profile.fieldOfStudy}`);
-  }
-  if (profile.institution && text.includes(profile.institution.toLowerCase())) {
-    reasons.push(`Mentions your institution: ${profile.institution}`);
-  }
-  if (
-    profile.educationLevel &&
-    text.includes(profile.educationLevel.toLowerCase())
-  ) {
-    reasons.push(`Mentions your education level: ${profile.educationLevel}`);
-  }
-  const matchedInterests = profile.interests.filter((interest) =>
-    text.includes(interest.toLowerCase()),
-  );
-  if (matchedInterests.length > 0) {
-    reasons.push(`Matches your interests: ${matchedInterests.slice(0, 3).join(', ')}`);
-  }
-  const matchedSkills = profile.skills.filter((skill) =>
-    text.includes(skill.toLowerCase()),
-  );
-  if (matchedSkills.length > 0) {
-    reasons.push(`Mentions your skills: ${matchedSkills.slice(0, 3).join(', ')}`);
-  }
-  if (
-    profile.location &&
-    opportunity.location.toLowerCase().includes(profile.location.toLowerCase())
-  ) {
-    reasons.push(`Located in your preferred area: ${opportunity.location}`);
-  }
-  return reasons;
+export interface RecommendedOpportunityStore {
+  findProfile(userId: string): Promise<OpportunityProfile | undefined>;
+  list(
+    filters: OpportunityListingFilters,
+    sort: ListingSort,
+    pagination?: { page: number; pageSize: number },
+  ): Promise<{ items: OpportunityRecord[]; total: number }>;
+}
+
+const databaseRecommendedOpportunityStore: RecommendedOpportunityStore = {
+  async findProfile(userId) {
+    const [profile] = await getDatabase()
+      .select()
+      .from(profiles)
+      .where(eq(profiles.userId, userId))
+      .limit(1);
+    return profile;
+  },
+  async list(parsedFilters, sort, pagination) {
+    const filters = [
+      eq(opportunities.status, 'published'),
+      sql`${opportunities.closingDate} >= CURRENT_DATE`,
+    ];
+    addListingFilters(filters, parsedFilters);
+
+    const vector = buildOpportunitySearchVector({
+      title: opportunities.title,
+      organisation: opportunities.organisation,
+      description: opportunities.description,
+      location: opportunities.location,
+      category: opportunities.category,
+    });
+    const terms = sql`plainto_tsquery('simple', ${parsedFilters.search})`;
+    const orderBy = sort === 'closingDate'
+      ? [asc(opportunities.closingDate), desc(opportunities.createdAt)]
+      : sort === 'relevance' && parsedFilters.search
+        ? [sql`ts_rank(${vector}, ${terms}) DESC`, desc(opportunities.closingDate)]
+        : [desc(opportunities.createdAt), desc(opportunities.closingDate)];
+    const listingQuery = getDatabase()
+      .select()
+      .from(opportunities)
+      .where(and(...filters))
+      .orderBy(...orderBy);
+    if (pagination) {
+      const where = and(...filters);
+      const offset = (pagination.page - 1) * pagination.pageSize;
+      const [items, [{ total }]] = await Promise.all([
+        listingQuery.limit(pagination.pageSize).offset(offset),
+        getDatabase()
+          .select({ total: sql<number>`count(*)::int` })
+          .from(opportunities)
+          .where(where),
+      ]);
+      return { items, total };
+    }
+
+    const items = await listingQuery;
+    return { items, total: items.length };
+  },
+};
+
+export function createRecommendedOpportunityHandler(
+  store: RecommendedOpportunityStore = databaseRecommendedOpportunityStore,
+): RequestHandler {
+  return async (request: Request, response: Response) => {
+    const userId = getAuthenticatedUserId(request, response);
+    if (!userId) return;
+
+    const includeUnmatched = request.query.includeUnmatched === 'true';
+    if (
+      request.query.includeUnmatched !== undefined &&
+      request.query.includeUnmatched !== 'true' &&
+      request.query.includeUnmatched !== 'false'
+    ) {
+      response.status(400).json({ error: 'includeUnmatched must be true or false.' });
+      return;
+    }
+    const page = parseInteger(request.query.page, 1, 1, 1_000_000);
+    const pageSize = parseInteger(request.query.pageSize, 20, 1, 100);
+    if (!page || !pageSize) {
+      response.status(400).json({ error: 'Page and pageSize must be valid positive integers.' });
+      return;
+    }
+
+    const profile = await store.findProfile(userId);
+    if (!profile) {
+      response.status(404).json({ error: 'Profile not found.' });
+      return;
+    }
+
+    const parsedFilters = parseOpportunityListingFilters(request.query);
+    if ('error' in parsedFilters) {
+      response.status(400).json({ error: parsedFilters.error });
+      return;
+    }
+    const sort = getOpportunityListingSort(
+      request.query,
+      Boolean(parsedFilters.filters.search),
+    );
+    if (!sort) {
+      response.status(400).json({
+        error: 'Sort must be relevance (with search), closingDate, or newest.',
+      });
+      return;
+    }
+
+    const listings = await store.list(
+      parsedFilters.filters,
+      sort,
+      includeUnmatched ? { page, pageSize } : undefined,
+    );
+    const scored = listings.items.map((opportunity) => ({
+      opportunity,
+      ...buildOpportunityMatch(opportunity, profile),
+    }));
+    const results = includeUnmatched
+      ? scored
+      : scored
+        .filter((item) => item.matchScore > 0)
+        .sort((left, right) => sort === 'closingDate'
+          ? (
+            left.opportunity.closingDate.localeCompare(right.opportunity.closingDate) ||
+            right.matchScore - left.matchScore)
+          : (
+            right.matchScore - left.matchScore ||
+            left.opportunity.closingDate.localeCompare(right.opportunity.closingDate)));
+    response.json({
+      items: includeUnmatched
+        ? results
+        : results.slice(0, 20),
+      total: includeUnmatched ? listings.total : results.length,
+      ...(includeUnmatched ? { page, pageSize } : {}),
+      note: 'Matching signals are not an eligibility determination. Review each listing requirements.',
+    });
+  };
+}
+
+const databasePublicOpportunityListStore: PublicOpportunityListStore = {
+  async list(parsedFilters, page, pageSize, sort) {
+    const filters = [
+      eq(opportunities.status, 'published'),
+      sql`${opportunities.closingDate} >= CURRENT_DATE`,
+    ];
+    addListingFilters(filters, parsedFilters);
+
+    const where = and(...filters);
+    const offset = (page - 1) * pageSize;
+    const vector = buildOpportunitySearchVector({
+      title: opportunities.title,
+      organisation: opportunities.organisation,
+      description: opportunities.description,
+      location: opportunities.location,
+      category: opportunities.category,
+    });
+    const terms = sql`plainto_tsquery('simple', ${parsedFilters.search})`;
+    const orderBy = sort === 'closingDate'
+      ? [asc(opportunities.closingDate), desc(opportunities.createdAt)]
+      : sort === 'relevance' && parsedFilters.search
+        ? [sql`ts_rank(${vector}, ${terms}) DESC`, desc(opportunities.closingDate)]
+        : [desc(opportunities.createdAt), desc(opportunities.closingDate)];
+    const [items, [{ total }]] = await Promise.all([
+      getDatabase()
+        .select()
+        .from(opportunities)
+        .where(where)
+        .orderBy(...orderBy)
+        .limit(pageSize)
+        .offset(offset),
+      getDatabase()
+        .select({ total: sql<number>`count(*)::int` })
+        .from(opportunities)
+        .where(where),
+    ]);
+    return { items, total };
+  },
+};
+
+export function createPublicOpportunityListHandler(
+  store: PublicOpportunityListStore = databasePublicOpportunityListStore,
+): RequestHandler {
+  return async (request: Request, response: Response) => {
+    const page = parseInteger(request.query.page, 1, 1, 1_000_000);
+    const pageSize = parseInteger(request.query.pageSize, 20, 1, 100);
+    if (!page || !pageSize) {
+      response.status(400).json({ error: 'Page and pageSize must be valid positive integers.' });
+      return;
+    }
+
+    const parsedFilters = parseOpportunityListingFilters(request.query);
+    if ('error' in parsedFilters) {
+      response.status(400).json({ error: parsedFilters.error });
+      return;
+    }
+    const sort = getOpportunityListingSort(
+      request.query,
+      Boolean(parsedFilters.filters.search),
+    );
+    if (!sort) {
+      response.status(400).json({
+        error: 'Sort must be relevance (with search), closingDate, or newest.',
+      });
+      return;
+    }
+    const result = await store.list(parsedFilters.filters, page, pageSize, sort);
+    response.json({ ...result, page, pageSize });
+  };
 }
 
 const router = Router();
 
-router.get('/recommended', authenticate, async (request, response) => {
-  const userId = getAuthenticatedUserId(request, response);
-  if (!userId) return;
+router.get('/recommended', authenticate, createRecommendedOpportunityHandler());
 
-  const [profile] = await getDatabase()
-    .select()
-    .from(profiles)
-    .where(eq(profiles.userId, userId))
-    .limit(1);
-  if (!profile) {
-    response.status(404).json({ error: 'Profile not found.' });
-    return;
-  }
-
-  const listings = await getDatabase()
-    .select()
-    .from(opportunities)
-    .where(and(
-      eq(opportunities.status, 'published'),
-      sql`${opportunities.closingDate} >= CURRENT_DATE`,
-    ));
-
-  const results = listings
-    .map((opportunity) => ({
-      opportunity,
-      matchReasons: buildMatchReasons(opportunity, profile),
-    }))
-    .filter((item) => item.matchReasons.length > 0)
-    .sort((left, right) => right.matchReasons.length - left.matchReasons.length)
-    .slice(0, 20);
-
-  response.json({
-    items: results,
-    note: 'Matching signals are not an eligibility determination. Review each listing requirements.',
-  });
-});
-
-router.get('/', async (request, response) => {
-  const page = parseInteger(request.query.page, 1, 1, 1_000_000);
-  const pageSize = parseInteger(request.query.pageSize, 20, 1, 100);
-  if (!page || !pageSize) {
-    response.status(400).json({ error: 'Page and pageSize must be valid positive integers.' });
-    return;
-  }
-
-  const filters = [
-    eq(opportunities.status, 'published'),
-    sql`${opportunities.closingDate} >= CURRENT_DATE`,
-  ];
-  const search = typeof request.query.search === 'string'
-    ? request.query.search.trim().slice(0, 100)
-    : '';
-  if (search) {
-    const pattern = `%${escapeLikePattern(search)}%`;
-    filters.push(or(
-      ilike(opportunities.title, pattern),
-      ilike(opportunities.organisation, pattern),
-    )!);
-  }
-  const category = categorySchema.safeParse(request.query.category);
-  if (request.query.category !== undefined) {
-    if (!category.success) {
-      response.status(400).json({ error: 'Category is not supported.' });
-      return;
-    }
-    filters.push(eq(opportunities.category, category.data));
-  }
-  const location = typeof request.query.location === 'string'
-    ? request.query.location.trim().slice(0, 100)
-    : '';
-  if (location) filters.push(ilike(opportunities.location, `%${escapeLikePattern(location)}%`));
-
-  const where = and(...filters);
-  const offset = (page - 1) * pageSize;
-  const direction = request.query.sort === 'closingDate' ? asc : desc;
-  const [items, [{ total }]] = await Promise.all([
-    getDatabase()
-      .select()
-      .from(opportunities)
-      .where(where)
-      .orderBy(direction(opportunities.closingDate), desc(opportunities.createdAt))
-      .limit(pageSize)
-      .offset(offset),
-    getDatabase()
-      .select({ total: sql<number>`count(*)::int` })
-      .from(opportunities)
-      .where(where),
-  ]);
-  response.json({ items, page, pageSize, total });
-});
+router.get('/', createPublicOpportunityListHandler());
 
 router.get('/:id', async (request, response) => {
   const id = z.string().uuid().safeParse(request.params.id);
@@ -216,7 +292,11 @@ router.get('/:id', async (request, response) => {
   const [opportunity] = await getDatabase()
     .select()
     .from(opportunities)
-    .where(and(eq(opportunities.id, id.data), eq(opportunities.status, 'published')))
+    .where(and(
+      eq(opportunities.id, id.data),
+      eq(opportunities.status, 'published'),
+      sql`${opportunities.closingDate} >= CURRENT_DATE`,
+    ))
     .limit(1);
   if (!opportunity) {
     response.status(404).json({ error: 'Opportunity not found.' });
@@ -225,79 +305,6 @@ router.get('/:id', async (request, response) => {
   response.json({ opportunity });
 });
 
-router.post('/', authenticate, async (request, response, next) => {
-  const userId = getAuthenticatedUserId(request, response);
-  if (!userId || !request.authenticatedUser) return;
-  const input = opportunityInputSchema.safeParse(request.body);
-  if (!input.success || !isValidDate(input.data?.closingDate ?? '')) {
-    response.status(400).json({ error: 'Opportunity details are invalid.' });
-    return;
-  }
-  const organizationId = input.data.organizationId ?? null;
-  if (!await mayManageOpportunity(userId, request.authenticatedUser.role, organizationId)) {
-    response.status(403).json({ error: 'You cannot manage listings for this organization.' });
-    return;
-  }
-  try {
-    const [opportunity] = await getDatabase()
-      .insert(opportunities)
-      .values({
-        ...input.data,
-        organizationId,
-        status: input.data.status ?? 'draft',
-      })
-      .returning();
-    if (opportunity?.status === 'published') {
-      await recordNewOpportunityNotifications(opportunity);
-    }
-    response.status(201).json({ opportunity });
-  } catch (error) {
-    next(error);
-  }
-});
-
-router.patch('/:id', authenticate, async (request, response, next) => {
-  const userId = getAuthenticatedUserId(request, response);
-  if (!userId || !request.authenticatedUser) return;
-  const id = z.string().uuid().safeParse(request.params.id);
-  const input = opportunityPatchSchema.safeParse(request.body);
-  if (
-    !id.success ||
-    !input.success ||
-    (input.data.closingDate !== undefined && !isValidDate(input.data.closingDate))
-  ) {
-    response.status(400).json({ error: 'Opportunity ID or details are invalid.' });
-    return;
-  }
-  const [existing] = await getDatabase()
-    .select()
-    .from(opportunities)
-    .where(eq(opportunities.id, id.data))
-    .limit(1);
-  if (!existing) {
-    response.status(404).json({ error: 'Opportunity not found.' });
-    return;
-  }
-  const organizationId = input.data.organizationId === undefined
-    ? existing.organizationId
-    : input.data.organizationId;
-  if (!await mayManageOpportunity(userId, request.authenticatedUser.role, organizationId)) {
-    response.status(403).json({ error: 'You cannot manage this opportunity.' });
-    return;
-  }
-  try {
-    const [updated] = await getDatabase()
-      .update(opportunities)
-      .set({ ...input.data, updatedAt: new Date() })
-      .where(eq(opportunities.id, id.data))
-      .returning();
-    if (updated?.status === 'published' && existing.status !== 'published') {
-      await recordNewOpportunityNotifications(updated);
-    }
-    response.json({ opportunity: updated });
-  } catch (error) {
-    next(error);
-  }
-});
+router.use(createOpportunityWriteRouter());
 
 export default router;

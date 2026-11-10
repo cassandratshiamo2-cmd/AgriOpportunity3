@@ -1,0 +1,566 @@
+import { useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { AgriColors } from '@/constants/agrio-design';
+import { useAuth } from '@/services/auth-context';
+import { authenticatedApiRequest } from '@/services/api';
+import type { Opportunity } from '@/components/opportunity-card';
+
+const statuses = [
+  'Interested',
+  'Preparing',
+  'Applied',
+  'Interview',
+  'Successful',
+  'Unsuccessful',
+] as const;
+
+type ApplicationStatus = (typeof statuses)[number];
+type ChecklistItem = { id: string; taskTitle: string; isCompleted: boolean };
+type Application = {
+  id: string;
+  status: ApplicationStatus;
+  applicationDate: string | null;
+  notes: string | null;
+};
+type ApplicationEntry = {
+  application: Application;
+  opportunity: Opportunity;
+  checklist: ChecklistItem[];
+};
+type ApplicationRequest =
+  | { ownerId: string; status: 'ready'; items: ApplicationEntry[] }
+  | { ownerId: string; status: 'error'; error: string };
+
+function isUnauthorized(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'status' in error &&
+    error.status === 401;
+}
+
+export default function ApplicationsScreen() {
+  const router = useRouter();
+  const { user, isLoading: isAuthLoading } = useAuth();
+  const [request, setRequest] = useState<ApplicationRequest | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [busyApplicationId, setBusyApplicationId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!user) return () => { active = false; };
+
+    void authenticatedApiRequest<{ items: ApplicationEntry[] }>('/applications')
+      .then(({ items }) => {
+        if (active) setRequest({ ownerId: user.id, status: 'ready', items });
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setRequest({
+          ownerId: user.id,
+          status: 'error',
+          error: isUnauthorized(error)
+            ? 'Your session has expired. Sign in again to view your tracker.'
+            : error instanceof Error ? error.message : 'Unable to load your tracker.',
+        });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadKey, user]);
+
+  const currentRequest = user && request?.ownerId === user.id ? request : null;
+  const items = currentRequest?.status === 'ready' ? currentRequest.items : [];
+  const isLoading = isAuthLoading || Boolean(user && !currentRequest);
+  const isError = currentRequest?.status === 'error';
+
+  function updateEntry(applicationId: string, update: (entry: ApplicationEntry) => ApplicationEntry) {
+    setRequest((current) => current && current.status === 'ready'
+      ? {
+        ...current,
+        items: current.items.map((entry) =>
+          entry.application.id === applicationId ? update(entry) : entry),
+      }
+      : current);
+  }
+
+  async function changeStatus(applicationId: string, status: ApplicationStatus) {
+    setBusyApplicationId(applicationId);
+    setActionError(null);
+    try {
+      const { application } = await authenticatedApiRequest<{ application: Application }>(
+        `/applications/${encodeURIComponent(applicationId)}`,
+        { method: 'PATCH', body: JSON.stringify({ status }) },
+      );
+      updateEntry(applicationId, (entry) => ({ ...entry, application }));
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Unable to update tracker status.');
+    } finally {
+      setBusyApplicationId(null);
+    }
+  }
+
+  async function saveChecklist(applicationId: string, checklist: ChecklistItem[]) {
+    setBusyApplicationId(applicationId);
+    setActionError(null);
+    try {
+      const { items: savedChecklist } = await authenticatedApiRequest<{
+        items: ChecklistItem[];
+      }>(`/applications/${encodeURIComponent(applicationId)}/checklist`, {
+        method: 'PUT',
+        body: JSON.stringify(checklist.map(({ taskTitle, isCompleted }) => ({
+          taskTitle,
+          isCompleted,
+        }))),
+      });
+      updateEntry(applicationId, (entry) => ({ ...entry, checklist: savedChecklist }));
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Unable to save the checklist.');
+      throw error;
+    } finally {
+      setBusyApplicationId(null);
+    }
+  }
+
+  return (
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <View style={styles.screen}>
+        <View style={styles.header}>
+          <Text style={styles.title}>Application tracker</Text>
+          <Text style={styles.subtitle}>Keep track of your opportunity progress</Text>
+        </View>
+
+        {actionError ? (
+          <Text accessibilityLiveRegion="polite" style={styles.errorMessage}>
+            {actionError}
+          </Text>
+        ) : null}
+
+        {isLoading ? (
+          <View style={styles.centeredState}>
+            <ActivityIndicator color={AgriColors.success} />
+            <Text style={styles.stateText}>Loading your tracker…</Text>
+          </View>
+        ) : !user ? (
+          <View style={styles.centeredState}>
+            <Text style={styles.stateTitle}>Sign in to track opportunities</Text>
+            <Text style={styles.stateText}>
+              Your application progress is private to your account.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/login')}
+              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
+              <Text style={styles.primaryButtonText}>Log in</Text>
+            </Pressable>
+          </View>
+        ) : isError ? (
+          <View style={styles.centeredState}>
+            <Text style={styles.stateTitle}>Your tracker is unavailable</Text>
+            <Text accessibilityLiveRegion="polite" style={styles.stateText}>
+              {currentRequest?.status === 'error' ? currentRequest.error : ''}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setRequest(null);
+                setReloadKey((key) => key + 1);
+              }}
+              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
+              <Text style={styles.primaryButtonText}>Try again</Text>
+            </Pressable>
+          </View>
+        ) : items.length === 0 ? (
+          <View style={styles.centeredState}>
+            <Text style={styles.stateTitle}>No opportunities in your tracker yet</Text>
+            <Text style={styles.stateText}>
+              Open an opportunity and add it to your tracker when you want to follow your progress.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/(tabs)/explore')}
+              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
+              <Text style={styles.primaryButtonText}>Explore opportunities</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <ScrollView
+            style={styles.list}
+            contentContainerStyle={styles.listContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}>
+            {items.map((entry) => (
+              <ApplicationCard
+                key={entry.application.id}
+                entry={entry}
+                isBusy={busyApplicationId === entry.application.id}
+                onOpen={() => router.push({
+                  pathname: '/opportunity/[id]',
+                  params: { id: entry.opportunity.id },
+                })}
+                onStatusChange={(status) =>
+                  void changeStatus(entry.application.id, status)}
+                onChecklistChange={(checklist) =>
+                  saveChecklist(entry.application.id, checklist)}
+              />
+            ))}
+            <Text style={styles.disclaimer}>
+              Tracker statuses are your own updates. They do not submit an external application.
+            </Text>
+          </ScrollView>
+        )}
+      </View>
+    </SafeAreaView>
+  );
+}
+
+function ApplicationCard({
+  entry,
+  isBusy,
+  onOpen,
+  onStatusChange,
+  onChecklistChange,
+}: {
+  entry: ApplicationEntry;
+  isBusy: boolean;
+  onOpen: () => void;
+  onStatusChange: (status: ApplicationStatus) => void;
+  onChecklistChange: (checklist: ChecklistItem[]) => Promise<void>;
+}) {
+  const [newTask, setNewTask] = useState('');
+
+  async function addTask() {
+    const taskTitle = newTask.trim();
+    if (!taskTitle || isBusy) return;
+    try {
+      await onChecklistChange([
+        ...entry.checklist,
+        { id: `new-${Date.now()}`, taskTitle, isCompleted: false },
+      ]);
+      setNewTask('');
+    } catch {
+      return;
+    }
+  }
+
+  return (
+    <View style={styles.card}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={onOpen}
+        style={({ pressed }) => [styles.opportunityLink, pressed && styles.pressed]}>
+        <Text style={styles.category}>{entry.opportunity.category.toUpperCase()}</Text>
+        <Text style={styles.opportunityTitle}>{entry.opportunity.title}</Text>
+        <Text style={styles.organisation}>{entry.opportunity.organisation}</Text>
+        <Text style={styles.location}>{entry.opportunity.location}</Text>
+      </Pressable>
+
+      <Text style={styles.sectionTitle}>Progress</Text>
+      <View style={styles.statusList}>
+        {statuses.map((status) => {
+          const selected = entry.application.status === status;
+          return (
+            <Pressable
+              key={status}
+              accessibilityRole="button"
+              accessibilityState={{ selected, disabled: isBusy }}
+              disabled={isBusy || selected}
+              onPress={() => onStatusChange(status)}
+              style={({ pressed }) => [
+                styles.statusChip,
+                selected && styles.statusChipSelected,
+                pressed && styles.pressed,
+              ]}>
+              <Text style={[styles.statusText, selected && styles.statusTextSelected]}>
+                {status}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {isBusy ? <ActivityIndicator size="small" color={AgriColors.success} /> : null}
+
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionTitle}>Preparation checklist</Text>
+        <Text style={styles.checklistCount}>
+          {entry.checklist.filter((item) => item.isCompleted).length}/{entry.checklist.length}
+        </Text>
+      </View>
+      {entry.checklist.map((item) => (
+        <Pressable
+          key={item.id}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: item.isCompleted, disabled: isBusy }}
+          disabled={isBusy}
+          onPress={() => void onChecklistChange(entry.checklist.map((current) =>
+            current.id === item.id
+              ? { ...current, isCompleted: !current.isCompleted }
+              : current)).catch(() => undefined)}
+          style={({ pressed }) => [styles.checklistItem, pressed && styles.pressed]}>
+          <View style={[styles.checkbox, item.isCompleted && styles.checkboxSelected]}>
+            {item.isCompleted ? <Text style={styles.checkmark}>✓</Text> : null}
+          </View>
+          <Text style={[styles.checklistText, item.isCompleted && styles.checklistTextDone]}>
+            {item.taskTitle}
+          </Text>
+        </Pressable>
+      ))}
+      <View style={styles.addTaskRow}>
+        <TextInput
+          accessibilityLabel="New checklist task"
+          value={newTask}
+          onChangeText={setNewTask}
+          onSubmitEditing={() => void addTask()}
+          maxLength={250}
+          placeholder="Add your own preparation task"
+          placeholderTextColor={AgriColors.muted}
+          returnKeyType="done"
+          style={styles.taskInput}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add checklist task"
+          disabled={!newTask.trim() || isBusy}
+          onPress={() => void addTask()}
+          style={({ pressed }) => [
+            styles.addTaskButton,
+            (!newTask.trim() || isBusy) && styles.addTaskButtonDisabled,
+            pressed && styles.pressed,
+          ]}>
+          <Text style={styles.addTaskText}>Add</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: AgriColors.canvas,
+  },
+  screen: {
+    flex: 1,
+    width: '100%',
+    maxWidth: 520,
+    alignSelf: 'center',
+    backgroundColor: AgriColors.canvas,
+  },
+  header: {
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 14,
+    backgroundColor: AgriColors.paper,
+  },
+  title: {
+    color: AgriColors.text,
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  subtitle: {
+    marginTop: 4,
+    color: AgriColors.muted,
+    fontSize: 12,
+  },
+  list: {
+    flex: 1,
+  },
+  listContent: {
+    padding: 14,
+    gap: 12,
+    paddingBottom: 28,
+  },
+  card: {
+    padding: 15,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    backgroundColor: AgriColors.paper,
+    gap: 10,
+  },
+  opportunityLink: {
+    paddingBottom: 4,
+  },
+  category: {
+    color: AgriColors.success,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+  },
+  opportunityTitle: {
+    marginTop: 5,
+    color: AgriColors.text,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  organisation: {
+    marginTop: 4,
+    color: AgriColors.text,
+    fontSize: 12,
+  },
+  location: {
+    marginTop: 3,
+    color: AgriColors.muted,
+    fontSize: 11,
+  },
+  sectionTitle: {
+    color: AgriColors.text,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  statusList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  statusChip: {
+    minHeight: 30,
+    paddingHorizontal: 10,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statusChipSelected: {
+    backgroundColor: AgriColors.forest,
+    borderColor: AgriColors.forest,
+  },
+  statusText: {
+    color: AgriColors.muted,
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  statusTextSelected: {
+    color: AgriColors.paper,
+  },
+  sectionHeader: {
+    marginTop: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  checklistCount: {
+    color: AgriColors.muted,
+    fontSize: 10,
+  },
+  checklistItem: {
+    minHeight: 35,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  checkbox: {
+    width: 18,
+    height: 18,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkboxSelected: {
+    backgroundColor: AgriColors.success,
+    borderColor: AgriColors.success,
+  },
+  checkmark: {
+    color: AgriColors.paper,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  checklistText: {
+    flex: 1,
+    color: AgriColors.text,
+    fontSize: 12,
+  },
+  checklistTextDone: {
+    color: AgriColors.muted,
+    textDecorationLine: 'line-through',
+  },
+  addTaskRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  taskInput: {
+    flex: 1,
+    minHeight: 40,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 8,
+    color: AgriColors.text,
+    fontSize: 11,
+  },
+  addTaskButton: {
+    minWidth: 48,
+    borderRadius: 8,
+    backgroundColor: AgriColors.forest,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addTaskButtonDisabled: {
+    opacity: 0.45,
+  },
+  addTaskText: {
+    color: AgriColors.paper,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  centeredState: {
+    flex: 1,
+    padding: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  stateTitle: {
+    color: AgriColors.text,
+    fontSize: 16,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  stateText: {
+    color: AgriColors.muted,
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+  errorMessage: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    color: '#A63732',
+    fontSize: 12,
+  },
+  primaryButton: {
+    minHeight: 42,
+    paddingHorizontal: 17,
+    borderRadius: 9,
+    backgroundColor: AgriColors.forest,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryButtonText: {
+    color: AgriColors.paper,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  disclaimer: {
+    color: AgriColors.muted,
+    fontSize: 10,
+    lineHeight: 15,
+    textAlign: 'center',
+  },
+  pressed: {
+    opacity: 0.8,
+  },
+});

@@ -1,4 +1,5 @@
 import {
+  boolean,
   date,
   foreignKey,
   index,
@@ -33,6 +34,7 @@ export const opportunityDiscoveryCandidates = pgTable(
     externalIdentifier: varchar('external_identifier', { length: 500 }),
     canonicalUrl: text('canonical_url'),
     sourceUrl: text('source_url').notNull(),
+    advertUrl: text('advert_url'),
     title: varchar('title', { length: 250 }),
     description: text('description'),
     category: varchar('category', { length: 100 }),
@@ -42,9 +44,16 @@ export const opportunityDiscoveryCandidates = pgTable(
     educationRequirements: text('education_requirements').array().notNull().default([]),
     eligibilityRequirements: text('eligibility_requirements').array().notNull().default([]),
     skillsRequirements: text('skills_requirements').array().notNull().default([]),
+    openingDate: date('opening_date', { mode: 'string' }),
     closingDate: date('closing_date', { mode: 'string' }),
+    fundingBenefits: text('funding_benefits'),
+    applicationInstructions: text('application_instructions'),
     officialApplicationUrl: text('official_application_url'),
+    sourceWithdrawn: boolean('source_withdrawn').notNull().default(false),
     status: discoveryCandidateStatus('status').notNull().default('pending_review'),
+    decisionOutcome: varchar('decision_outcome', { length: 20 }),
+    decisionReasonCodes: text('decision_reason_codes').array().notNull().default([]),
+    decisionAt: timestamp('decision_at', { withTimezone: true, mode: 'date' }),
     verificationStatus: opportunityVerificationStatus('verification_status')
       .notNull()
       .default('unverified'),

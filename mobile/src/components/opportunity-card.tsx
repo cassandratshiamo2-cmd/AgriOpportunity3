@@ -15,9 +15,13 @@ export type Opportunity = {
   educationRequirements?: string[];
   eligibilityRequirements?: string[];
   skillsRequirements?: string[];
-  officialApplicationUrl?: string;
+  officialApplicationUrl?: string | null;
+  advertUrl?: string | null;
   sourceName?: string | null;
   sourceUrl?: string | null;
+  matchScore?: number;
+  matchReasons?: string[];
+  isSample?: boolean;
 };
 
 export function OpportunityCard({ opportunity }: { opportunity: Opportunity }) {

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 
@@ -9,7 +9,7 @@ import {
   opportunities,
 } from '../db/schema/index.js';
 import { authenticate } from '../middleware/authenticate.js';
-import { getAuthenticatedUserId } from './route-utils.js';
+import { getAuthenticatedUserId, isValidIsoDate } from './route-utils.js';
 
 const statusSchema = z.enum([
   'Interested',
@@ -80,6 +80,7 @@ router.post('/', async (request, response) => {
     .where(and(
       eq(opportunities.id, input.data.opportunityId),
       eq(opportunities.status, 'published'),
+      sql`${opportunities.closingDate} >= CURRENT_DATE`,
     ))
     .limit(1);
   if (!opportunity) {
@@ -109,7 +110,10 @@ router.patch('/:id', async (request, response) => {
   const id = z.string().uuid().safeParse(request.params.id);
   const input = z.object({
     status: statusSchema.optional(),
-    applicationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    applicationDate: z.string()
+      .refine(isValidIsoDate, 'Application date must be a valid YYYY-MM-DD date.')
+      .nullable()
+      .optional(),
     notes: z.string().max(5000).nullable().optional(),
   }).strict().refine((value) => Object.keys(value).length > 0).safeParse(request.body);
   if (!id.success || !input.success) {

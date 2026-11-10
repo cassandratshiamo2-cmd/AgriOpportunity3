@@ -33,6 +33,7 @@ type NotificationsRequest = {
 };
 const EMPTY_NOTIFICATIONS: NotificationItem[] = [];
 const requestTimeoutMs = 12000;
+const refreshIntervalMs = 5 * 60 * 1_000;
 
 function withRequestTimeout<T>(request: Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -130,6 +131,15 @@ export default function AlertsScreen() {
   );
 
   useEffect(() => {
+    if (!user) return;
+    const interval = setInterval(
+      () => setReloadKey((value) => value + 1),
+      refreshIntervalMs,
+    );
+    return () => clearInterval(interval);
+  }, [user]);
+
+  useEffect(() => {
     let active = true;
     if (!user) return;
     void withRequestTimeout(
@@ -220,7 +230,7 @@ export default function AlertsScreen() {
       <View style={styles.screen}>
         <View style={styles.header}>
           <View>
-            <Text style={styles.title}>Alerts</Text>
+            <Text style={styles.title}>Notifications</Text>
             <Text style={styles.subtitle}>Your updates and reminders</Text>
           </View>
           {user ? (
@@ -261,7 +271,7 @@ export default function AlertsScreen() {
           </View>
         ) : isError ? (
           <View style={styles.centeredState}>
-            <Text style={styles.emptyTitle}>Alerts unavailable</Text>
+            <Text style={styles.emptyTitle}>Notifications unavailable</Text>
             <Text accessibilityLiveRegion="polite" style={styles.emptyMessage}>
               {request?.error}
             </Text>

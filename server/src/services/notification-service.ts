@@ -8,39 +8,24 @@ import {
   savedOpportunities,
   users,
 } from '../db/schema/index.js';
+import { buildOpportunityMatch } from './opportunity-matching.js';
 
-function hasProfileMatch(
-  opportunity: typeof opportunities.$inferSelect,
-  profile: typeof profiles.$inferSelect,
-): boolean {
-  const searchText = [
-    opportunity.title,
-    opportunity.description,
-    opportunity.category,
-    ...opportunity.requirements,
-    ...opportunity.educationRequirements,
-    ...opportunity.skillsRequirements,
-  ].join(' ').toLowerCase();
-  return Boolean(
-    (profile.fieldOfStudy && searchText.includes(profile.fieldOfStudy.toLowerCase())) ||
-    (profile.institution && searchText.includes(profile.institution.toLowerCase())) ||
-    (profile.educationLevel && searchText.includes(profile.educationLevel.toLowerCase())) ||
-    profile.interests.some((interest) => searchText.includes(interest.toLowerCase())) ||
-    profile.skills.some((skill) => searchText.includes(skill.toLowerCase())) ||
-    (profile.location &&
-      opportunity.location.toLowerCase().includes(profile.location.toLowerCase())),
-  );
+export function newMatchNotificationDedupeKey(opportunityId: string): string {
+  return `new-match:${opportunityId}`;
 }
 
 export async function recordNewOpportunityNotifications(
   opportunity: typeof opportunities.$inferSelect,
 ): Promise<void> {
+  const today = new Date().toISOString().slice(0, 10);
+  if (opportunity.status !== 'published' || opportunity.closingDate < today) return;
+
   const candidates = await getDatabase()
     .select({ userId: users.id, profile: profiles })
     .from(profiles)
     .innerJoin(users, eq(users.id, profiles.userId));
   const matchingUsers = candidates.filter(({ profile }) =>
-    hasProfileMatch(opportunity, profile),
+    buildOpportunityMatch(opportunity, profile).matchScore > 0,
   );
   if (matchingUsers.length === 0) return;
 
@@ -52,7 +37,7 @@ export async function recordNewOpportunityNotifications(
       type: 'new_match' as const,
       title: 'A new opportunity may interest you',
       body: `${opportunity.title} from ${opportunity.organisation} matches some of your profile details. Review its requirements to assess eligibility.`,
-      dedupeKey: `new-match:${opportunity.id}`,
+      dedupeKey: newMatchNotificationDedupeKey(opportunity.id),
     })))
     .onConflictDoNothing();
 }

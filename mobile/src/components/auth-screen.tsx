@@ -11,6 +11,17 @@ import {
 
 import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
+import { authenticatedApiRequest } from '@/services/api';
+import { navigateAfterAuthentication } from '@/services/profile-setup-submission';
+
+type Profile = {
+  educationLevel: string | null;
+  institution: string | null;
+  fieldOfStudy: string | null;
+  skills: string[];
+  interests: string[];
+  location: string | null;
+};
 
 type AuthScreenProps = {
   mode: 'login' | 'register';
@@ -27,6 +38,25 @@ export function AuthScreen({ mode }: AuthScreenProps) {
   const [message, setMessage] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRetryingProfile, setIsRetryingProfile] = useState(false);
+  const [profileCheckError, setProfileCheckError] = useState<string | null>(null);
+
+  async function continueAfterAuthentication() {
+    setProfileCheckError(null);
+    try {
+      await navigateAfterAuthentication(
+        mode,
+        () => authenticatedApiRequest<{ profile: Profile }>('/profile'),
+        (destination) => router.replace(destination),
+      );
+    } catch (error) {
+      setProfileCheckError(
+        error instanceof Error
+          ? `You are signed in, but your profile could not be checked. ${error.message}`
+          : 'You are signed in, but your profile could not be checked. Please try again.',
+      );
+    }
+  }
 
   async function submit() {
     if ((isRegister && !name.trim()) || !email.trim() || !password) {
@@ -44,15 +74,27 @@ export function AuthScreen({ mode }: AuthScreenProps) {
     try {
       if (isRegister) {
         await signUp({ fullName: name.trim(), email: email.trim(), password, privacyConsent: true });
+        await navigateAfterAuthentication(
+          mode,
+          undefined,
+          (destination) => router.replace(destination),
+        );
       } else {
         await signIn(email.trim(), password);
+        await continueAfterAuthentication();
       }
-      router.replace('/profile-setup');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to complete sign in.');
     } finally {
       setIsSubmitting(false);
     }
+  }
+
+  async function retryProfileCheck() {
+    if (isRetryingProfile) return;
+    setIsRetryingProfile(true);
+    await continueAfterAuthentication();
+    setIsRetryingProfile(false);
   }
 
   return (
@@ -134,15 +176,40 @@ export function AuthScreen({ mode }: AuthScreenProps) {
 
           <Pressable
             accessibilityRole="button"
-            disabled={isSubmitting}
+            disabled={isSubmitting || (profileCheckError !== null && !isRegister)}
             onPress={() => void submit()}
-            style={({ pressed }) => [styles.submitButton, (pressed || isSubmitting) && styles.pressed]}>
+            style={({ pressed }) => [
+              styles.submitButton,
+              (pressed || isSubmitting || (profileCheckError !== null && !isRegister)) &&
+                styles.pressed,
+            ]}>
             <Text style={styles.submitButtonText}>
               {isSubmitting ? 'Please wait…' : isRegister ? 'Create Account' : 'Log In'}
             </Text>
           </Pressable>
 
           {message ? <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text> : null}
+          {profileCheckError ? (
+            <View>
+              <Text accessibilityLiveRegion="polite" style={styles.message}>
+                {profileCheckError}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isRetryingProfile}
+                onPress={() => void retryProfileCheck()}
+                style={({ pressed }) => [
+                  styles.switchLink,
+                  (pressed || isRetryingProfile) && styles.pressed,
+                ]}>
+                {isRetryingProfile ? (
+                  <Text style={styles.switchText}>Checking profile…</Text>
+                ) : (
+                  <Text style={styles.switchText}>Retry profile check</Text>
+                )}
+              </Pressable>
+            </View>
+          ) : null}
 
           <Link href={isRegister ? '/login' : '/register'} asChild>
             <Pressable style={styles.switchLink}>

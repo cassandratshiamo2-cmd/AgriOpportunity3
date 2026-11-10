@@ -1,4 +1,4 @@
-import { boolean, pgTable, timestamp, uuid, varchar } from 'drizzle-orm/pg-core';
+import { boolean, index, pgTable, timestamp, uuid, varchar } from 'drizzle-orm/pg-core';
 
 import { applications } from './applications.js';
 
@@ -15,4 +15,6 @@ export const applicationChecklists = pgTable('application_checklists', {
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' })
     .notNull()
     .defaultNow(),
-});
+}, (table) => [
+  index('application_checklists_application_id_idx').on(table.applicationId),
+]);

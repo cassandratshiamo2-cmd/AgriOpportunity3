@@ -18,6 +18,42 @@ function readOptionalPort(value: string | undefined): number | undefined {
   return readPort(value);
 }
 
+function readOptionalAbsolutePath(value: string | undefined, variableName: string): string | undefined {
+  const filePath = value?.trim();
+  if (!filePath) return undefined;
+  if (!isAbsolute(filePath)) {
+    throw new Error(`${variableName} must be an absolute path.`);
+  }
+  return filePath;
+}
+
+function readDiscoveryIntervalHours(value: string | undefined): number {
+  if (!value?.trim()) return 12;
+  const intervalHours = Number(value);
+  if (!Number.isInteger(intervalHours) || intervalHours < 1 || intervalHours > 168) {
+    throw new Error('OPPORTUNITY_DISCOVERY_INTERVAL_HOURS must be an integer from 1 to 168.');
+  }
+  return intervalHours;
+}
+
+export function readAutomaticOpportunityPublishing(value: string | undefined): boolean {
+  if (value === undefined || value.trim() === '') return false;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new Error('AUTOMATIC_OPPORTUNITY_PUBLISHING must be either true or false.');
+}
+
+const opportunityDiscoveryIntervalHours = readDiscoveryIntervalHours(
+  process.env.OPPORTUNITY_DISCOVERY_INTERVAL_HOURS,
+);
+const automaticOpportunityPublishingEnabled = readAutomaticOpportunityPublishing(
+  process.env.AUTOMATIC_OPPORTUNITY_PUBLISHING,
+);
+const opportunityDiscoveryConfigPath = readOptionalAbsolutePath(
+  process.env.OPPORTUNITY_DISCOVERY_CONFIG_PATH,
+  'OPPORTUNITY_DISCOVERY_CONFIG_PATH',
+);
+
 const authEnvironmentSchema = z.object({
   ACCESS_TOKEN_SECRET: z
     .string()
@@ -95,13 +131,12 @@ const webAdditionalOrigins = (process.env.WEB_ADDITIONAL_ORIGINS ?? '')
 if (webAdditionalOrigins.length > 0 && !webOrigin) {
   throw new Error('WEB_ADDITIONAL_ORIGINS requires WEB_ORIGIN.');
 }
-const webOrigins = [
-  ...new Set(
-    [webOrigin, ...webAdditionalOrigins].filter(
-      (origin): origin is string => Boolean(origin),
-    ),
+
+const webOrigins = [...new Set(
+  [webOrigin, ...webAdditionalOrigins].filter(
+    (origin): origin is string => Boolean(origin),
   ),
-];
+)];
 const webHttpsPort = readOptionalPort(process.env.WEB_HTTPS_PORT);
 const webHttpsCertificateFile = process.env.WEB_HTTPS_CERT_FILE?.trim();
 const webHttpsKeyFile = process.env.WEB_HTTPS_KEY_FILE?.trim();
@@ -169,6 +204,9 @@ if (!webSessionTtlResult.success || !webRememberMeTtlResult.success) {
 
 export const env = {
   port: readPort(process.env.PORT),
+  opportunityDiscoveryIntervalMs: opportunityDiscoveryIntervalHours * 60 * 60 * 1_000,
+  opportunityDiscoveryConfigPath,
+  automaticOpportunityPublishingEnabled,
   auth: {
     accessTokenSecret: authEnvironmentResult.data.ACCESS_TOKEN_SECRET,
     accessTokenIssuer: authEnvironmentResult.data.ACCESS_TOKEN_ISSUER,

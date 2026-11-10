@@ -9,6 +9,7 @@ import {
   isValidIsoDate,
   validateCandidateForApproval,
 } from '../src/services/discovery-validation.js';
+import { normalizeOpportunitySearch } from '../src/db/schema/opportunity-search.js';
 
 test('canonical URLs remove tracking data and normalize host and trailing slash', () => {
   assert.equal(
@@ -25,6 +26,15 @@ test('closing date validation rejects invalid calendar dates and identifies expi
   assert.equal(isExpiredIsoDate('2026-07-01', new Date('2026-07-01T00:00:00Z')), false);
 });
 
+test('opportunity search normalizes user input into bounded full-text terms', () => {
+  assert.equal(
+    normalizeOpportunitySearch('  Agricultural  Science & Forestry!!!  '),
+    'Agricultural Science Forestry',
+  );
+  assert.equal(normalizeOpportunitySearch('!!!'), '');
+  assert.ok(normalizeOpportunitySearch('a '.repeat(60)).length <= 100);
+});
+
 test('source registry input requires HTTPS URLs', () => {
   assert.equal(discoverySourceInputSchema.safeParse({
     name: 'Official Source',
@@ -37,6 +47,20 @@ test('source registry input requires HTTPS URLs', () => {
     sourceType: 'rss',
     enabled: true,
   }).success, true);
+});
+
+test('HTML sources are restricted to the configured official page allowlist', () => {
+  assert.equal(discoverySourceInputSchema.safeParse({
+    name: 'Official NAMC vacancies',
+    baseUrl: 'https://www.namc.co.za/careers/advertised-vacancies/',
+    sourceType: 'html',
+    enabled: false,
+  }).success, true);
+  assert.equal(discoverySourceInputSchema.safeParse({
+    name: 'Unapproved page',
+    baseUrl: 'https://www.namc.co.za/other-page/',
+    sourceType: 'html',
+  }).success, false);
 });
 
 test('candidate edits reject insecure application URLs and approval rejects incomplete data', () => {
@@ -57,4 +81,18 @@ test('candidate edits reject insecure application URLs and approval rejects inco
     sourceUrl: 'https://example.org/opportunities/internship',
   }, new Date('2026-07-01T00:00:00Z'));
   assert.ok(errors.includes('Expired opportunities cannot be approved.'));
+});
+
+test('reviewer candidate edits accept verified advert-detail fields with date validation', () => {
+  assert.equal(discoveryCandidateEditSchema.safeParse({
+    openingDate: '2026-07-01',
+    fundingBenefits: 'Tuition support and stipend',
+    applicationInstructions: 'Submit the application online.',
+  }).success, true);
+  assert.equal(discoveryCandidateEditSchema.safeParse({
+    openingDate: '2026-02-30',
+  }).success, false);
+  assert.equal(discoveryCandidateEditSchema.safeParse({
+    fundingBenefits: 'x'.repeat(4_001),
+  }).success, false);
 });

@@ -16,6 +16,7 @@ import {
   opportunitySources,
   opportunityVerificationStatus,
 } from './opportunity-discovery.js';
+import { buildOpportunityLocationVector } from './opportunity-search.js';
 
 export const opportunityStatus = pgEnum('opportunity_status', [
   'draft',
@@ -49,10 +50,14 @@ export const opportunities = pgTable('opportunities', {
     .notNull()
     .default(sql`'{}'::text[]`),
   location: varchar('location', { length: 200 }).notNull(),
+  openingDate: date('opening_date', { mode: 'string' }),
   closingDate: date('closing_date', { mode: 'string' }).notNull(),
+  fundingBenefits: text('funding_benefits'),
+  applicationInstructions: text('application_instructions'),
   officialApplicationUrl: text('official_application_url').notNull(),
   sourceName: varchar('source_name', { length: 200 }),
   sourceUrl: text('source_url'),
+  advertUrl: text('advert_url'),
   sourceId: uuid('source_id').references(() => opportunitySources.id, {
     onDelete: 'set null',
   }),
@@ -73,8 +78,22 @@ export const opportunities = pgTable('opportunities', {
   (table) => [
     index('opportunities_category_status_idx').on(table.category, table.status),
     index('opportunities_location_idx').on(table.location),
+    index('opportunities_location_search_idx').using(
+      'gin',
+      buildOpportunityLocationVector(table.location),
+    ),
     index('opportunities_closing_date_idx').on(table.closingDate),
     index('opportunities_organization_id_idx').on(table.organizationId),
+    index('opportunities_search_idx').using(
+      'gin',
+      sql`to_tsvector('simple',
+        ${table.title} || ' ' ||
+        ${table.organisation} || ' ' ||
+        ${table.description} || ' ' ||
+        ${table.location} || ' ' ||
+        ${table.category}
+      )`,
+    ),
     uniqueIndex('opportunities_source_external_unique_idx')
       .on(table.sourceId, table.sourceExternalId)
       .where(sql`${table.sourceExternalId} IS NOT NULL`),

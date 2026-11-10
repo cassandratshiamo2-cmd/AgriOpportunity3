@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 
@@ -17,7 +17,11 @@ router.get('/', async (request, response) => {
     .select({ savedAt: savedOpportunities.createdAt, opportunity: opportunities })
     .from(savedOpportunities)
     .innerJoin(opportunities, eq(savedOpportunities.opportunityId, opportunities.id))
-    .where(eq(savedOpportunities.userId, userId))
+    .where(and(
+      eq(savedOpportunities.userId, userId),
+      eq(opportunities.status, 'published'),
+      sql`${opportunities.closingDate} >= CURRENT_DATE`,
+    ))
     .orderBy(desc(savedOpportunities.createdAt));
   response.json({ items });
 });
@@ -36,6 +40,7 @@ router.post('/', async (request, response) => {
     .where(and(
       eq(opportunities.id, input.data.opportunityId),
       eq(opportunities.status, 'published'),
+      sql`${opportunities.closingDate} >= CURRENT_DATE`,
     ))
     .limit(1);
   if (!opportunity) {

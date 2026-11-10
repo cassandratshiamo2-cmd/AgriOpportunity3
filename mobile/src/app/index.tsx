@@ -98,6 +98,13 @@ export default function WelcomeScreen() {
           <Text style={styles.loginText}>I already have an account</Text>
         </Pressable>
 
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.replace('/(tabs)/home')}
+          style={({ pressed }) => [styles.demoLink, pressed && styles.pressed]}>
+          <Text style={styles.demoText}>Continue with demo</Text>
+        </Pressable>
+
         <Text style={styles.trustNote}>Trusted guidance for young agricultural talent.</Text>
       </ScrollView>
     </View>
@@ -244,6 +251,18 @@ const styles = StyleSheet.create({
   loginText: {
     color: AgriColors.text,
     fontSize: 10,
+    fontWeight: '600',
+  },
+  demoLink: {
+    alignSelf: 'center',
+    minHeight: 36,
+    marginTop: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  demoText: {
+    color: AgriColors.muted,
+    fontSize: 9,
     fontWeight: '600',
   },
   trustNote: {

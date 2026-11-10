@@ -17,6 +17,7 @@ import { users } from './users.js';
 export const discoverySourceType = pgEnum('discovery_source_type', [
   'api',
   'rss',
+  'html',
   'manual',
 ]);
 
@@ -34,6 +35,7 @@ export const discoveryCandidateStatus = pgEnum('discovery_candidate_status', [
   'rejected',
   'duplicate',
   'expired',
+  'auto_published',
 ]);
 
 export const opportunityVerificationStatus = pgEnum('opportunity_verification_status', [
@@ -49,8 +51,13 @@ export const opportunitySources = pgTable(
     baseUrl: text('base_url').notNull(),
     sourceType: discoverySourceType('source_type').notNull(),
     enabled: boolean('enabled').notNull().default(false),
+    paused: boolean('paused').notNull().default(false),
     accessApproved: boolean('access_approved').notNull().default(false),
+    deploymentManaged: boolean('deployment_managed').notNull().default(false),
+    publisherName: varchar('publisher_name', { length: 200 }),
+    permissionScope: text('permission_scope').array().notNull().default([]),
     termsUrl: text('terms_url'),
+    permissionExpiresAt: timestamp('permission_expires_at', { withTimezone: true, mode: 'date' }),
     accessNotes: text('access_notes'),
     pollIntervalMinutes: integer('poll_interval_minutes').notNull().default(1440),
     lastCheckedAt: timestamp('last_checked_at', { withTimezone: true, mode: 'date' }),
