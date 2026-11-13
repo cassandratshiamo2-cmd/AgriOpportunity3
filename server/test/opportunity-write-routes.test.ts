@@ -24,9 +24,6 @@ const { createOpportunityWriteRouter } = await import(
 );
 const { errorHandler } = await import('../src/middleware/error-handler.js');
 const { opportunities } = await import('../src/db/schema/opportunities.js');
-const { isAutomaticDiscoveryPublicationEnabled } = await import(
-  '../src/services/opportunity-discovery-service.js'
-);
 
 type Opportunity = typeof opportunities.$inferSelect;
 type OpportunityInsert = typeof opportunities.$inferInsert;
@@ -71,14 +68,13 @@ function createHarness(
   context: TestContext,
   options: {
     records?: Opportunity[];
-    memberships?: string[];
   } = {},
 ) {
   const records = new Map(
     (options.records ?? []).map((record) => [record.id, { ...record }]),
   );
-  const memberships = new Set(options.memberships ?? []);
   const notifications: string[] = [];
+  const storeCalls = { find: 0, create: 0, update: 0 };
   let nextId = 300;
 
   const authenticate: RequestHandler = (request, response, next) => {
@@ -102,13 +98,12 @@ function createHarness(
   app.use('/api/opportunities', createOpportunityWriteRouter({
     authenticate,
     store: {
-      async hasOrganizationMembership(userId, targetOrganizationId) {
-        return targetOrganizationId === organizationId && memberships.has(userId);
-      },
       async findOpportunity(id) {
+        storeCalls.find += 1;
         return records.get(id);
       },
       async createOpportunity(values: OpportunityInsert) {
+        storeCalls.create += 1;
         const id = `c0a80101-0000-4000-8000-${String(nextId++).padStart(12, '0')}`;
         const record: Opportunity = {
           ...opportunityTemplate,
@@ -121,6 +116,7 @@ function createHarness(
         return record;
       },
       async updateOpportunity(id, values: OpportunityUpdate) {
+        storeCalls.update += 1;
         const existing = records.get(id);
         if (!existing) return undefined;
         const updated = { ...existing, ...values };
@@ -164,7 +160,7 @@ function createHarness(
     body: JSON.stringify(body),
   });
 
-  return { request, records, notifications };
+  return { request, records, notifications, storeCalls };
 }
 
 function validInput(overrides: Record<string, unknown> = {}) {
@@ -181,9 +177,24 @@ function validInput(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test('automatic opportunity publication is disabled by default', () => {
-  assert.equal(isAutomaticDiscoveryPublicationEnabled(), false);
-});
+async function assertInvalidCreateUrl(
+  context: TestContext,
+  overrides: Record<string, unknown>,
+) {
+  const harness = createHarness(context);
+  const response = await harness.request(
+    'POST',
+    'admin',
+    adminId,
+    '/',
+    validInput(overrides),
+  );
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'Opportunity details are invalid.' });
+  assert.equal(harness.storeCalls.create, 0);
+  assert.equal(harness.records.size, 0);
+}
 
 test('ordinary users and non-members cannot create or publish opportunities', async (context) => {
   const harness = createHarness(context);
@@ -218,8 +229,88 @@ test('ordinary users and non-members cannot create or publish opportunities', as
   assert.deepEqual(harness.notifications, []);
 });
 
-test('organization owners and managers can create drafts but cannot publish them', async (context) => {
-  const harness = createHarness(context, { memberships: [ownerId, managerId] });
+test('administrator creation accepts valid HTTPS and omitted or null optional URLs', async (context) => {
+  const harness = createHarness(context);
+  const optionalUrlCases = [
+    { sourceUrl: undefined, advertUrl: undefined },
+    { sourceUrl: null, advertUrl: null },
+    {
+      sourceUrl: 'https://source.example.invalid/opportunities',
+      advertUrl: 'https://source.example.invalid/advert',
+    },
+  ];
+
+  for (const optionalUrls of optionalUrlCases) {
+    const response = await harness.request(
+      'POST',
+      'admin',
+      adminId,
+      '/',
+      validInput(optionalUrls),
+    );
+    assert.equal(response.status, 201);
+  }
+
+  assert.equal(harness.storeCalls.create, optionalUrlCases.length);
+  assert.equal(harness.records.size, optionalUrlCases.length);
+});
+
+test('blank required official application URL returns 400 before persistence', async (context) => {
+  await assertInvalidCreateUrl(context, { officialApplicationUrl: '' });
+});
+
+test('malformed required official application URL returns 400 before persistence', async (context) => {
+  await assertInvalidCreateUrl(context, { officialApplicationUrl: 'not a URL' });
+});
+
+test('non-HTTPS official application URL returns 400 before persistence', async (context) => {
+  await assertInvalidCreateUrl(context, { officialApplicationUrl: 'http://example.invalid/apply' });
+});
+
+test('missing required official application URL returns 400 before persistence', async (context) => {
+  await assertInvalidCreateUrl(context, { officialApplicationUrl: undefined });
+});
+
+test('null required official application URL returns 400 before persistence', async (context) => {
+  await assertInvalidCreateUrl(context, { officialApplicationUrl: null });
+});
+
+test('blank optional URL strings return 400 without reaching persistence', async (context) => {
+  await assertInvalidCreateUrl(context, { sourceUrl: '' });
+  await assertInvalidCreateUrl(context, { advertUrl: '' });
+});
+
+test('malformed optional URLs return 400 without reaching persistence', async (context) => {
+  await assertInvalidCreateUrl(context, { sourceUrl: 'not a URL' });
+  await assertInvalidCreateUrl(context, { advertUrl: 'not a URL' });
+});
+
+test('invalid URL updates return 400 before lookup or update', async (context) => {
+  const harness = createHarness(context, { records: [{ ...opportunityTemplate }] });
+
+  for (const patch of [
+    { officialApplicationUrl: '' },
+    { officialApplicationUrl: 'http://example.invalid/apply' },
+    { sourceUrl: 'not a URL' },
+    { advertUrl: '' },
+  ]) {
+    const response = await harness.request(
+      'PATCH',
+      'admin',
+      adminId,
+      `/${opportunityId}`,
+      patch,
+    );
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'Opportunity ID or details are invalid.' });
+  }
+
+  assert.equal(harness.storeCalls.find, 0);
+  assert.equal(harness.storeCalls.update, 0);
+});
+
+test('only administrators can create opportunities, including drafts', async (context) => {
+  const harness = createHarness(context);
 
   for (const memberId of [ownerId, managerId]) {
     const draftResponse = await harness.request(
@@ -229,27 +320,15 @@ test('organization owners and managers can create drafts but cannot publish them
       '/',
       validInput({ status: 'draft' }),
     );
-    assert.equal(draftResponse.status, 201);
-
-    const publishResponse = await harness.request(
-      'POST',
-      'user',
-      memberId,
-      '/',
-      validInput({ status: 'published' }),
-    );
-    assert.equal(publishResponse.status, 403);
+    assert.equal(draftResponse.status, 403);
   }
-  assert.equal(harness.records.size, 2);
+  assert.equal(harness.records.size, 0);
   assert.deepEqual(harness.notifications, []);
 });
 
-test('members cannot promote a draft or change its organization to gain authority', async (context) => {
+test('non-administrators cannot edit, publish, or move an opportunity', async (context) => {
   const draft = { ...opportunityTemplate };
-  const harness = createHarness(context, {
-    records: [draft],
-    memberships: [ownerId],
-  });
+  const harness = createHarness(context, { records: [draft] });
 
   const publishResponse = await harness.request(
     'PATCH',
@@ -281,12 +360,9 @@ test('members cannot promote a draft or change its organization to gain authorit
   assert.deepEqual(harness.notifications, []);
 });
 
-test('members cannot modify or republish existing published listings', async (context) => {
+test('non-administrators cannot modify or republish existing published listings', async (context) => {
   const published = { ...opportunityTemplate, status: 'published' as const };
-  const harness = createHarness(context, {
-    records: [published],
-    memberships: [ownerId, managerId],
-  });
+  const harness = createHarness(context, { records: [published] });
 
   for (const memberId of [ownerId, managerId]) {
     const edit = await harness.request(
@@ -309,6 +385,32 @@ test('members cannot modify or republish existing published listings', async (co
   }
   assert.equal(harness.records.get(opportunityId)?.title, opportunityTemplate.title);
   assert.deepEqual(harness.notifications, []);
+});
+
+test('partial updates preserve omitted requirement arrays', async (context) => {
+  const draft = {
+    ...opportunityTemplate,
+    requirements: ['Agriculture degree'],
+    educationRequirements: ['Diploma'],
+    eligibilityRequirements: ['South African resident'],
+    skillsRequirements: ['Data capture'],
+  };
+  const harness = createHarness(context, { records: [draft] });
+
+  const response = await harness.request(
+    'PATCH',
+    'admin',
+    adminId,
+    `/${opportunityId}`,
+    { category: 'Learnership' },
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json() as { opportunity: Opportunity };
+  assert.equal(body.opportunity.category, 'Learnership');
+  assert.deepEqual(body.opportunity.requirements, draft.requirements);
+  assert.deepEqual(body.opportunity.educationRequirements, draft.educationRequirements);
+  assert.deepEqual(body.opportunity.eligibilityRequirements, draft.eligibilityRequirements);
+  assert.deepEqual(body.opportunity.skillsRequirements, draft.skillsRequirements);
 });
 
 test('administrators retain publication and edit rights; notifications follow transitions only', async (context) => {
@@ -356,4 +458,71 @@ test('administrators retain publication and edit rights; notifications follow tr
   );
   assert.equal(republish.status, 200);
   assert.deepEqual(harness.notifications, [createdBody.opportunity.id, opportunityId]);
+});
+
+test('administrators can manually create a draft, edit, publish, unpublish and archive it', async (context) => {
+  const harness = createHarness(context);
+  const createDraft = await harness.request(
+    'POST',
+    'admin',
+    adminId,
+    '/',
+    validInput({ organizationId: undefined }),
+  );
+  assert.equal(createDraft.status, 201);
+  const createdBody = await createDraft.json() as { opportunity: Opportunity };
+  assert.equal(createdBody.opportunity.status, 'draft');
+
+  const editDraft = await harness.request(
+    'PATCH',
+    'admin',
+    adminId,
+    `/${createdBody.opportunity.id}`,
+    { title: 'Administrator-edited opportunity' },
+  );
+  assert.equal(editDraft.status, 200);
+  assert.equal(
+    (await editDraft.json() as { opportunity: Opportunity }).opportunity.title,
+    'Administrator-edited opportunity',
+  );
+
+  const publish = await harness.request(
+    'PATCH',
+    'admin',
+    adminId,
+    `/${createdBody.opportunity.id}`,
+    { status: 'published' },
+  );
+  assert.equal(publish.status, 200);
+  assert.equal(
+    (await publish.json() as { opportunity: Opportunity }).opportunity.status,
+    'published',
+  );
+
+  const unpublish = await harness.request(
+    'PATCH',
+    'admin',
+    adminId,
+    `/${createdBody.opportunity.id}`,
+    { status: 'draft' },
+  );
+  assert.equal(unpublish.status, 200);
+  assert.equal(
+    (await unpublish.json() as { opportunity: Opportunity }).opportunity.status,
+    'draft',
+  );
+
+  const archive = await harness.request(
+    'PATCH',
+    'admin',
+    adminId,
+    `/${createdBody.opportunity.id}`,
+    { status: 'closed' },
+  );
+  assert.equal(archive.status, 200);
+  assert.equal(
+    (await archive.json() as { opportunity: Opportunity }).opportunity.status,
+    'closed',
+  );
+  assert.deepEqual(harness.notifications, [createdBody.opportunity.id]);
 });

@@ -7,6 +7,12 @@ import {
   isAllowlistedAdvertUrl,
   type HtmlDiscoverySourceConfig,
 } from './html-discovery-sources.js';
+import {
+  AssistedDiscoveryError,
+  requestSafePublicPage,
+  type AssistedDiscoveryNetwork,
+  type SafePageResponse,
+} from './assisted-opportunity-discovery.js';
 import { canonicalizeUrl, isValidIsoDate } from './discovery-validation.js';
 
 const userAgent = 'AgriOpportunityBot/1.0';
@@ -34,7 +40,7 @@ export type ParsedDiscoveryCandidate = {
   title: string | null;
   description: string | null;
   category: 'Bursary' | 'Internship' | 'Learnership' | 'Graduate placement' | 'Programme' | 'Job' | null;
-  organisation: string;
+  organisation: string | null;
   location: string | null;
   requirements: string[];
   educationRequirements: string[];
@@ -56,11 +62,39 @@ export type HtmlDiscoveryResult = {
 export class DiscoveryAdapterError extends Error {
   constructor(
     readonly code: 'ROBOTS_DENIED' | 'SOURCE_HTTP_ERROR' | 'SOURCE_TOO_LARGE' |
-      'SOURCE_REDIRECT_REJECTED' | 'SOURCE_UNAVAILABLE' | 'SOURCE_PARSE_ERROR',
+      'SOURCE_REDIRECT_REJECTED' | 'SOURCE_UNAVAILABLE' | 'SOURCE_PARSE_ERROR' |
+      'SOURCE_DNS_UNAVAILABLE' | 'SOURCE_UNSAFE_DESTINATION' | 'SOURCE_TIMEOUT',
     readonly statusCode?: number,
   ) {
     super(code);
   }
+}
+
+function mapSafeRequestError(error: unknown): DiscoveryAdapterError {
+  if (!(error instanceof AssistedDiscoveryError)) {
+    return new DiscoveryAdapterError('SOURCE_UNAVAILABLE');
+  }
+  switch (error.code) {
+    case 'DNS_UNAVAILABLE':
+      return new DiscoveryAdapterError('SOURCE_DNS_UNAVAILABLE');
+    case 'UNSAFE_DESTINATION':
+      return new DiscoveryAdapterError('SOURCE_UNSAFE_DESTINATION');
+    case 'REQUEST_TIMEOUT':
+      return new DiscoveryAdapterError('SOURCE_TIMEOUT');
+    default:
+      return new DiscoveryAdapterError('SOURCE_UNAVAILABLE');
+  }
+}
+
+function toResponse(response: SafePageResponse): Response {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(response.headers)) {
+    if (value !== undefined) headers.set(name, value);
+  }
+  return new Response(Buffer.from(response.body), {
+    status: response.statusCode,
+    headers,
+  });
 }
 
 type AdvertLink = {
@@ -125,12 +159,35 @@ async function requestWithRetries(
   init: RequestInit,
   fetcher: typeof fetch,
   pause: (milliseconds: number) => Promise<void>,
+  maximumBytes: number,
+  network?: AssistedDiscoveryNetwork,
 ): Promise<Response> {
   let lastResponse: Response | undefined;
   for (let attempt = 0; attempt < maxRequestAttempts; attempt += 1) {
     try {
-      lastResponse = await fetcher(url, init);
-    } catch {
+      if (fetcher !== fetch || network) {
+        if (network) {
+          const safeResponse = await requestSafePublicPage(
+            url,
+            maximumBytes,
+            requestTimeoutMs,
+            network,
+          );
+          lastResponse = toResponse(safeResponse);
+        } else {
+          lastResponse = await fetcher(url, init);
+        }
+      } else {
+        const safeResponse = await requestSafePublicPage(
+          url,
+          maximumBytes,
+          requestTimeoutMs,
+        );
+        lastResponse = toResponse(safeResponse);
+      }
+    } catch (error) {
+      if (error instanceof AssistedDiscoveryError) throw mapSafeRequestError(error);
+      if (error instanceof DiscoveryAdapterError) throw error;
       if (attempt === maxRequestAttempts - 1) {
         throw new DiscoveryAdapterError('SOURCE_UNAVAILABLE');
       }
@@ -263,20 +320,29 @@ function extractCategory(text: string): ParsedDiscoveryCandidate['category'] {
   if (/\binternship\b/i.test(text)) return 'Internship';
   if (/\blearnership\b/i.test(text)) return 'Learnership';
   if (/\bgraduate\s+(?:placement|programme|program)\b/i.test(text)) return 'Graduate placement';
-  if (/\bprogramme|program\b/i.test(text)) return 'Programme';
-  if (/\bjob|vacanc(?:y|ies)|position|post\b/i.test(text)) return 'Job';
+  if (/\bjob\s+title\s*:/i.test(text) || /\bjob|vacanc(?:y|ies)|position|post\b/i.test(text)) {
+    return 'Job';
+  }
+  if (/\b(?:programme|program)\b/i.test(text)) return 'Programme';
   return null;
 }
 
 function meaningfulTitle(label: string, documentText: string, fileUrl: string): string | null {
-  if (label.length >= 4 && !/^(download|click here|view|read more|advertisement|pdf)$/i.test(label)) {
+  const labeledTitle = documentText.match(
+    /\b(?:job|opportunity|position)\s+title\s*[:\-]?\s*([^\r\n]{3,250})/i,
+  )?.[1]?.trim();
+  if (labeledTitle) return labeledTitle;
+  if (
+    label.length >= 4 &&
+    !/^(download|click here|view|read more|advert|advertisement|job advert|pdf)$/i.test(label)
+  ) {
     return label.slice(0, 250);
   }
   const firstLine = documentText
     .split(/\r?\n/)
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .find((line) => line.length >= 5 && line.length <= 250 &&
-      !/^(page\s+\d+|http|www\.|closing date)/i.test(line));
+      !/^(page\s+\d+|http|www\.|closing date|council members|type of position)/i.test(line));
   if (firstLine) return firstLine;
   const filename = decodeURIComponent(new URL(fileUrl).pathname.split('/').pop() ?? '')
     .replace(/\.pdf$/i, '')
@@ -286,8 +352,16 @@ function meaningfulTitle(label: string, documentText: string, fileUrl: string): 
 }
 
 function extractLocation(text: string): string | null {
-  const value = text.match(/\b(?:location|based at|place of work)\s*[:\-]\s*([^\n.;]{2,100})/i)?.[1];
+  const value = text.match(
+    /\b(?:location|based(?:\s+at)?|place of work)\s*[:\-]?\s*([^\n.;]{2,100})/i,
+  )?.[1];
   return value?.trim() || null;
+}
+
+function extractLabeledValue(text: string, label: string): string | null {
+  return text.match(
+    new RegExp(`\\b${label}\\s*[:\\-]?\\s*([^\\r\\n]{2,250})`, 'i'),
+  )?.[1]?.replace(/\s+/g, ' ').trim() ?? null;
 }
 
 function extractApplicationUrlFromText(text: string): string | null {
@@ -321,6 +395,27 @@ function extractRequirements(text: string): string[] {
     : [];
 }
 
+function extractBulletSection(
+  text: string,
+  heading: string,
+  nextHeadings: string,
+): string[] {
+  const headingMatch = new RegExp(
+    `(?:^|\\n)\\s*${heading}\\s*:?\\s*(?:\\r?\\n|$)`,
+    'i',
+  ).exec(text);
+  if (!headingMatch) return [];
+  const start = headingMatch.index + headingMatch[0].length;
+  const remainder = text.slice(start);
+  const end = new RegExp(`\\n\\s*(?:${nextHeadings})\\b`, 'i').exec(remainder);
+  const section = end ? remainder.slice(0, end.index) : remainder;
+  return section
+    .split(/(?:^|\n)\s*[•●▪]\s*/u)
+    .map((item) => item.replace(/\r?\n\s*\d{1,2}\s*$/, '').replace(/\s+/g, ' ').trim())
+    .filter((item) => item.length >= 8 && item.length <= 500)
+    .slice(0, 30);
+}
+
 function extractLabeledSection(text: string, labels: string[]): string | null {
   const labelPattern = labels.join('|');
   const match = text.match(
@@ -333,29 +428,95 @@ function extractLabeledSection(text: string, labels: string[]): string | null {
   return value ? value.slice(0, 2_000) : null;
 }
 
+function buildMetadataDescription(
+  title: string | null,
+  positionType: string | null,
+  location: string | null,
+  referenceNumber: string | null,
+  closingDate: string | null,
+): string | null {
+  if (!title) return null;
+  const details = [
+    positionType ? `Position type: ${positionType}.` : null,
+    location ? `Location: ${location}.` : null,
+    referenceNumber ? `Reference: ${referenceNumber}.` : null,
+    closingDate ? `Closing date: ${closingDate}.` : null,
+  ].filter((detail): detail is string => detail !== null);
+  return [
+    `Official advertisement for ${title}.`,
+    ...details,
+    'See the original advertisement for full requirements and application details.',
+  ].join(' ');
+}
+
+function extractApplicationInstructions(
+  text: string,
+  hasApplicationLink: boolean,
+): string | null {
+  const labeled = extractLabeledSection(text, ['how to apply', 'application instructions']);
+  if (labeled) return labeled;
+  const explicit = text.match(
+    /\bapplications?\s+(?:must|should|are to)\s+be submitted\b[^\r\n.;]{0,180}/i,
+  )?.[0]?.replace(/\s+/g, ' ').trim();
+  if (explicit) return explicit;
+  if (hasApplicationLink && /\bapply online|online application|submit.*application/i.test(text)) {
+    return 'Submit the application through the official online portal linked from the source page.';
+  }
+  return null;
+}
+
 export function parseAdvertText(
-  config: HtmlDiscoverySourceConfig,
+  config: Pick<HtmlDiscoverySourceConfig, 'pageUrl' | 'organisation'>,
   link: AdvertLink,
   documentText: string,
 ): ParsedDiscoveryCandidate {
   const combinedText = `${link.label}\n${link.context}\n${documentText}`;
-  const requirements = extractRequirements(documentText);
+  const title = meaningfulTitle(link.label, documentText, link.url);
+  const category = extractCategory(`${title ?? ''}\n${combinedText}`);
+  const positionType = extractLabeledValue(documentText, 'type of position');
+  const location = extractLocation(documentText) ?? extractLocation(link.context);
+  const referenceNumber = extractLabeledValue(documentText, 'reference(?:\\s+no\\.?)?');
+  const closingDate = extractClosingDate(documentText) ?? extractClosingDate(link.context);
+  const qualificationRequirements = extractBulletSection(
+    documentText,
+    'qualification and experience',
+    'knowledge and skills|competencies|key focus area|how to apply|closing date',
+  );
+  const generalRequirements = extractRequirements(documentText);
+  const requirements = [...new Set([...qualificationRequirements, ...generalRequirements])]
+    .slice(0, 30);
+  const skillsRequirements = extractBulletSection(
+    documentText,
+    'knowledge and skills',
+    'competencies|key focus area|how to apply|closing date',
+  );
   return {
     sourceUrl: config.pageUrl,
     advertUrl: link.url,
     externalIdentifier: canonicalizeUrl(link.url),
-    title: meaningfulTitle(link.label, documentText, link.url),
-    description: documentText.replace(/\s+/g, ' ').trim().slice(0, 5_000) ||
-      (link.context.length >= 20 ? link.context.slice(0, 5_000) : null),
-    category: extractCategory(combinedText),
-    organisation: config.organisation,
-    location: extractLocation(documentText),
+    title,
+    description: buildMetadataDescription(
+      title,
+      positionType,
+      location,
+      referenceNumber,
+      closingDate,
+    ),
+    category,
+    organisation: config.organisation || null,
+    location,
     requirements,
-    educationRequirements: [],
-    eligibilityRequirements: requirements,
-    skillsRequirements: [],
+    educationRequirements: qualificationRequirements.filter((item) =>
+      /\b(?:degree|diploma|qualification|bachelor|honou?rs?|masters?|ph\.?d|bsc|beng|bvsc)\b/i
+        .test(item),
+    ),
+    eligibilityRequirements: qualificationRequirements.length > 0
+      ? qualificationRequirements
+      : requirements,
+    skillsRequirements: skillsRequirements
+      .filter((item) => item.length <= 150),
     openingDate: extractDateByLabel(documentText, 'opening date'),
-    closingDate: extractClosingDate(documentText) ?? extractClosingDate(link.context),
+    closingDate,
     fundingBenefits: extractLabeledSection(documentText, [
       'funding',
       'benefits',
@@ -363,14 +524,62 @@ export function parseAdvertText(
       'remuneration',
       'salary',
     ]),
-    applicationInstructions: extractLabeledSection(documentText, [
-      'how to apply',
-      'application instructions',
-    ]),
+    applicationInstructions: extractApplicationInstructions(
+      combinedText,
+      link.applicationUrl !== null,
+    ),
     sourceWithdrawn: /\b(?:status\s*:\s*(?:withdrawn|cancelled|canceled|closed|inactive)|(?:this\s+)?(?:advert|opportunity|vacancy|position)\s+(?:has been\s+)?(?:withdrawn|cancelled|canceled|closed)|position no longer available)\b/i
       .test(`${link.context}\n${documentText}`),
     officialApplicationUrl: link.applicationUrl ?? extractApplicationUrlFromText(documentText),
   };
+}
+
+export function parseAssistedAdvertText(input: {
+  sourceUrl: string;
+  advertUrl: string;
+  titleHint: string | null;
+  organisation: string | null;
+  context: string;
+  applicationUrl: string | null;
+  documentText: string;
+}): ParsedDiscoveryCandidate {
+  const parsed = parseAdvertText(
+    { pageUrl: input.sourceUrl, organisation: input.organisation ?? '' },
+    {
+      url: input.advertUrl,
+      label: input.titleHint ?? '',
+      context: input.context,
+      applicationUrl: input.applicationUrl,
+    },
+    input.documentText,
+  );
+  return {
+    ...parsed,
+    organisation: input.organisation ??
+      extractLabeledValue(input.documentText, '(?:organisation|organization|employer)'),
+    requirements: parsed.requirements.slice(0, 10).map((value) => value.slice(0, 250)),
+    educationRequirements: parsed.educationRequirements.slice(0, 10)
+      .map((value) => value.slice(0, 250)),
+    eligibilityRequirements: parsed.eligibilityRequirements.slice(0, 10)
+      .map((value) => value.slice(0, 250)),
+    skillsRequirements: parsed.skillsRequirements.slice(0, 10)
+      .map((value) => value.slice(0, 150)),
+    fundingBenefits: parsed.fundingBenefits?.slice(0, 500) ?? null,
+    applicationInstructions: parsed.applicationInstructions?.slice(0, 500) ?? null,
+  };
+}
+
+export async function extractAdvertDocumentText(
+  bytes: Uint8Array,
+  contentType: string,
+): Promise<string> {
+  if (contentType.includes('pdf')) {
+    return (await pdfParse(Buffer.from(bytes))).text;
+  }
+  if (contentType.includes('wordprocessingml')) {
+    return (await mammoth.extractRawText({ buffer: Buffer.from(bytes) })).value;
+  }
+  throw new DiscoveryAdapterError('SOURCE_PARSE_ERROR');
 }
 
 async function readLimitedBody(response: Response, maxBytes: number): Promise<Uint8Array> {
@@ -406,6 +615,7 @@ async function getRobotsPolicy(
   config: HtmlDiscoverySourceConfig,
   fetcher: typeof fetch,
   pause: (milliseconds: number) => Promise<void>,
+  network?: AssistedDiscoveryNetwork,
 ): Promise<RobotsPolicy> {
   const url = new URL('/robots.txt', config.pageUrl);
   await waitForHostLimit(url.hostname, minimumRequestIntervalMs, pause);
@@ -416,7 +626,7 @@ async function getRobotsPolicy(
       redirect: 'manual',
       headers: { 'user-agent': userAgent },
       signal: AbortSignal.timeout(requestTimeoutMs),
-    }, fetcher, pause);
+    }, fetcher, pause, 256 * 1024, network);
   } catch (error) {
     if (error instanceof DiscoveryAdapterError) throw error;
     throw new DiscoveryAdapterError('SOURCE_UNAVAILABLE');
@@ -438,6 +648,7 @@ async function fetchAllowedResource(
   fetcher: typeof fetch,
   maxBytes: number,
   pause: (milliseconds: number) => Promise<void>,
+  network?: AssistedDiscoveryNetwork,
 ): Promise<{ bytes: Uint8Array; contentType: string }> {
   let url = initialUrl;
   for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
@@ -462,7 +673,7 @@ async function fetchAllowedResource(
       }, fetcher, async (milliseconds) => {
         await pause(milliseconds);
         await waitForHostLimit(new URL(url).hostname, requestDelay, pause);
-      });
+      }, maxBytes, network);
     } catch (error) {
       if (error instanceof DiscoveryAdapterError) throw error;
       throw new DiscoveryAdapterError('SOURCE_UNAVAILABLE');
@@ -497,8 +708,9 @@ export async function discoverHtmlSource(
   fetcher: typeof fetch = fetch,
   pause: (milliseconds: number) => Promise<void> = (milliseconds) =>
     new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  network?: AssistedDiscoveryNetwork,
 ): Promise<HtmlDiscoveryResult> {
-  const robots = await getRobotsPolicy(config, fetcher, pause);
+  const robots = await getRobotsPolicy(config, fetcher, pause, network);
   if (robots.isAllowed(config.pageUrl, userAgent) !== true) {
     throw new DiscoveryAdapterError('ROBOTS_DENIED');
   }
@@ -509,6 +721,7 @@ export async function discoverHtmlSource(
     fetcher,
     maxPageBytes,
     pause,
+    network,
   );
   if (!page.contentType.includes('text/html')) {
     throw new DiscoveryAdapterError('SOURCE_PARSE_ERROR');
@@ -530,6 +743,7 @@ export async function discoverHtmlSource(
         fetcher,
         maxDocumentBytes,
         pause,
+        network,
       );
       const isPdf = extension.endsWith('.pdf');
       if (
@@ -540,9 +754,10 @@ export async function discoverHtmlSource(
         candidates.push(parseAdvertText(config, link, ''));
         continue;
       }
-      const documentText = isPdf
-        ? (await pdfParse(Buffer.from(document.bytes))).text
-        : (await mammoth.extractRawText({ buffer: Buffer.from(document.bytes) })).value;
+      const documentText = await extractAdvertDocumentText(
+        document.bytes,
+        document.contentType,
+      );
       candidates.push(parseAdvertText(config, link, documentText));
     } catch {
       warnings.push('ADVERT_DOCUMENT_UNAVAILABLE_OR_UNREADABLE');

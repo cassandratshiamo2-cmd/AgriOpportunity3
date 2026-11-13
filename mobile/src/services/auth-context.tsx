@@ -1,8 +1,14 @@
 import * as SecureStore from 'expo-secure-store';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 
-import { apiRequest, getAccessTokenKey } from './api';
+import { apiRequest, authenticatedApiRequest, getAccessTokenKey } from './api';
+import {
+  persistAccountType,
+  restoreAccountType,
+  type AccountType,
+  type AccountTypePreferenceStorage,
+} from './account-type-preference';
 
 export type AuthUser = {
   id: string;
@@ -14,21 +20,48 @@ export type AuthUser = {
 type AuthResponse = { user: AuthUser; accessToken?: string; refreshToken?: string };
 type AuthContextValue = {
   user: AuthUser | null;
+  accountType: AccountType;
   isLoading: boolean;
+  isSessionVerified: boolean;
   error: string | null;
   profileRevision: number;
   profileUpdated: () => void;
-  signIn: (email: string, password: string) => Promise<void>;
-  signUp: (input: {
-    fullName: string;
-    email: string;
-    password: string;
-    privacyConsent: true;
-  }) => Promise<void>;
+  signIn: (email: string, password: string) => Promise<AuthUser>;
+  setAccountType: (accountType: AccountType) => Promise<void>;
+  verifyCurrentUser: () => Promise<AuthUser>;
+  confirmVerifiedUser: (user: AuthUser) => void;
+  signUp: (
+    input: {
+      fullName: string;
+      email: string;
+      password: string;
+      privacyConsent: true;
+    },
+    accountType?: AccountType,
+  ) => Promise<AuthUser>;
   signOut: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+const accountTypeStorage: AccountTypePreferenceStorage = {
+  async getItem(key) {
+    if (Platform.OS === 'web') {
+      return typeof window === 'undefined' ? null : window.localStorage.getItem(key);
+    }
+    return SecureStore.getItemAsync(key);
+  },
+  async setItem(key, value) {
+    if (Platform.OS === 'web') {
+      if (typeof window === 'undefined') {
+        throw new Error('Account type selection is not available before the browser loads.');
+      }
+      window.localStorage.setItem(key, value);
+      return;
+    }
+    await SecureStore.setItemAsync(key, value);
+  },
+};
 
 async function saveSession(response: AuthResponse): Promise<void> {
   if (Platform.OS !== 'web' && response.accessToken) {
@@ -41,13 +74,27 @@ async function saveSession(response: AuthResponse): Promise<void> {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [accountType, setAccountTypeState] = useState<AccountType>('user');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [profileRevision, setProfileRevision] = useState(0);
+  const [isSessionVerified, setIsSessionVerified] = useState(false);
+  const sessionRevision = useRef(0);
 
   useEffect(() => {
     let active = true;
+    const revision = sessionRevision.current;
     async function restoreSession() {
+      try {
+        const savedAccountType = await restoreAccountType(accountTypeStorage);
+        if (active && sessionRevision.current === revision) {
+          setAccountTypeState(savedAccountType);
+        }
+      } catch {
+        if (active && sessionRevision.current === revision) {
+          setError('Your account-type selection could not be restored. Choose an account type before continuing.');
+        }
+      }
       try {
         let accessToken = Platform.OS === 'web'
           ? undefined
@@ -80,17 +127,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             accessToken,
           );
         }
-        if (active) setUser(response.user);
+        if (active && sessionRevision.current === revision) {
+          setUser(response.user);
+          setIsSessionVerified(true);
+        }
       } catch (sessionError) {
         const status = (sessionError as { status?: number }).status;
-        if (Platform.OS !== 'web' && status !== 401) {
+        if (
+          active &&
+          sessionRevision.current === revision &&
+          Platform.OS !== 'web' &&
+          status !== 401
+        ) {
           if (active) setError(
             sessionError instanceof Error
               ? sessionError.message
               : 'Unable to restore your session.',
           );
         }
-        if (Platform.OS !== 'web' && status === 401) {
+        if (
+          active &&
+          sessionRevision.current === revision &&
+          Platform.OS !== 'web' &&
+          status === 401
+        ) {
           await SecureStore.deleteItemAsync(getAccessTokenKey());
           await SecureStore.deleteItemAsync('agrio.refresh-token');
         }
@@ -105,6 +165,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signIn = useCallback(async (email: string, password: string) => {
+    sessionRevision.current += 1;
+    setIsSessionVerified(false);
     setError(null);
     const response = await apiRequest<AuthResponse>(
       Platform.OS === 'web' ? '/auth/web/login' : '/auth/login',
@@ -112,24 +174,64 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
     await saveSession(response);
     setUser(response.user);
+    return response.user;
   }, []);
 
-  const signUp = useCallback(async (input: {
-    fullName: string;
-    email: string;
-    password: string;
-    privacyConsent: true;
-  }) => {
+  const setAccountType = useCallback(async (nextAccountType: AccountType) => {
+    await persistAccountType(accountTypeStorage, nextAccountType);
+    setAccountTypeState(nextAccountType);
     setError(null);
+  }, []);
+
+  const verifyCurrentUser = useCallback(async () => {
+    const revision = sessionRevision.current;
+    const response = await authenticatedApiRequest<{ user: AuthUser }>('/auth/me');
+    if (revision !== sessionRevision.current) {
+      throw new Error('The authenticated session changed before it could be verified.');
+    }
+    return response.user;
+  }, []);
+
+  const confirmVerifiedUser = useCallback((verifiedUser: AuthUser) => {
+    setUser(verifiedUser);
+    setIsSessionVerified(true);
+  }, []);
+
+  const signUp = useCallback(async (
+    input: {
+      fullName: string;
+      email: string;
+      password: string;
+      privacyConsent: true;
+    },
+    accountType: AccountType = 'user',
+  ) => {
+    sessionRevision.current += 1;
+    setIsSessionVerified(false);
+    setError(null);
+    const registrationPath = accountType === 'admin'
+      ? Platform.OS === 'web'
+        ? '/auth/web/admin/register'
+        : '/auth/admin/register'
+      : Platform.OS === 'web'
+        ? '/auth/web/register'
+        : '/auth/register';
     const response = await apiRequest<AuthResponse>(
-      Platform.OS === 'web' ? '/auth/web/register' : '/auth/register',
+      registrationPath,
       { method: 'POST', body: JSON.stringify(input) },
     );
+    if (response.user.role !== accountType) {
+      throw new Error('The registered account role could not be verified.');
+    }
     await saveSession(response);
     setUser(response.user);
+    setIsSessionVerified(true);
+    return response.user;
   }, []);
 
   const signOut = useCallback(async () => {
+    sessionRevision.current += 1;
+    setIsSessionVerified(false);
     setError(null);
     try {
       await apiRequest(
@@ -164,15 +266,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo(
     () => ({
       user,
+      accountType,
       isLoading,
       error,
       profileRevision,
       profileUpdated,
+      isSessionVerified,
       signIn,
+      setAccountType,
+      verifyCurrentUser,
+      confirmVerifiedUser,
       signUp,
       signOut,
     }),
-    [user, isLoading, error, profileRevision, profileUpdated, signIn, signUp, signOut],
+    [
+      user,
+      accountType,
+      isLoading,
+      error,
+      profileRevision,
+      profileUpdated,
+      isSessionVerified,
+      signIn,
+      setAccountType,
+      verifyCurrentUser,
+      confirmVerifiedUser,
+      signUp,
+      signOut,
+    ],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

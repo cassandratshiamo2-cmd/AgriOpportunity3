@@ -1,6 +1,5 @@
 import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 
-import { env } from '../config/env.js';
 import { getDatabase, withAdvisoryLock } from '../db/client.js';
 import {
   opportunityDiscoveryCandidates,
@@ -19,20 +18,32 @@ import {
   discoverHtmlSource,
   getConfiguredHtmlSource,
 } from './html-opportunity-discovery-adapter.js';
+import {
+  AssistedDiscoveryError,
+  extractAssistedOpportunityFromUrl,
+  validateAssistedDiscoveryUrl,
+  type AssistedOpportunityCandidate,
+} from './assisted-opportunity-discovery.js';
 import { discoverFeedSource } from './feed-opportunity-discovery-adapter.js';
 import { isAllowlistedAdvertUrl } from './html-discovery-sources.js';
-import { closeExpiredOpportunitiesIfConfiguredSources } from './discovery-expiry.js';
+import { processAutomaticOpportunity } from './automatic-opportunity-publisher.js';
 import {
-  processAutomaticOpportunity,
-  shouldCloseExistingOpportunity,
-} from './automatic-opportunity-publisher.js';
+  DiscoveryPermissionError,
+  assessDiscoveryPermission,
+  createDiscoveryPermissionSnapshot,
+  isContentWithinDiscoveryPermission,
+  matchesDiscoveryPermissionSnapshot,
+  withLockedDiscoveryPermission,
+  type DiscoveryPermissionSource,
+  type DiscoveryPermissionSnapshot,
+} from './discovery-permission.js';
 import { shouldOpenGlobalDiscoveryCircuit } from './discovery-circuit-breaker.js';
 import { runIsolatedSourceJobs } from './isolated-source-jobs.js';
+import { isDiscoverySourceDue } from './discovery-polling.js';
 import type {
   AutomaticDiscoverySource,
   DiscoveryDecision,
 } from './discovery-decision.js';
-import { recordNewOpportunityNotifications } from './notification-service.js';
 
 export type CandidateDiscoveryInput = {
   sourceId: string;
@@ -55,11 +66,13 @@ export type CandidateDiscoveryInput = {
   applicationInstructions?: string | null;
   sourceWithdrawn?: boolean;
   officialApplicationUrl?: string | null;
+  reviewNotes?: string | null;
 };
 
-export function isAutomaticDiscoveryPublicationEnabled(): boolean {
-  return env.automaticOpportunityPublishingEnabled;
-}
+export type AssistedDiscoveryAuthorization = {
+  sourceId: string;
+  permissionSnapshot: DiscoveryPermissionSnapshot;
+};
 
 function normalizeDuplicateText(value: string | null | undefined): string {
   return value?.toLocaleLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() ?? '';
@@ -81,6 +94,7 @@ function hasMeaningfulChanges(
     'fundingBenefits',
     'applicationInstructions',
     'sourceWithdrawn',
+    'reviewNotes',
   ];
   if (fields.some((field) =>
     input[field] !== undefined &&
@@ -101,8 +115,37 @@ function hasMeaningfulChanges(
   );
 }
 
+function validateCandidateSourceUrls(
+  source: typeof opportunitySources.$inferSelect,
+  input: CandidateDiscoveryInput,
+): void {
+  if (new URL(input.sourceUrl).hostname.toLowerCase() !==
+      new URL(source.baseUrl).hostname.toLowerCase()) {
+    throw new Error('Candidate source URL does not match the approved source domain.');
+  }
+  if (
+    (source.sourceType === 'api' || source.sourceType === 'rss') &&
+    canonicalizeUrl(input.sourceUrl) !== canonicalizeUrl(source.baseUrl)
+  ) {
+    throw new Error('Feed candidates must retain the exact approved source URL.');
+  }
+  if (source.sourceType === 'html') {
+    const htmlSource = getConfiguredHtmlSource(source.baseUrl);
+    if (!htmlSource || input.sourceUrl !== htmlSource.pageUrl) {
+      throw new Error('Candidate source URL must match its configured official source page.');
+    }
+  }
+  if (
+    source.sourceType === 'html' &&
+    (!input.advertUrl || !isAllowlistedAdvertUrl(source.baseUrl, input.advertUrl))
+  ) {
+    throw new Error('HTML candidates require an allowlisted official advert document URL.');
+  }
+}
+
 export async function recordDiscoveryCandidate(
   input: CandidateDiscoveryInput,
+  permissionSnapshot: DiscoveryPermissionSnapshot,
 ): Promise<{
   candidate: typeof opportunityDiscoveryCandidates.$inferSelect;
   duplicate: 'none' | 'possible' | 'exact';
@@ -123,35 +166,23 @@ export async function recordDiscoveryCandidate(
   const canonicalUrl = canonicalizeUrl(input.advertUrl ?? input.sourceUrl);
   const externalIdentifier = input.externalIdentifier?.trim() || null;
   const [source] = await database
-    .select({
-      enabled: opportunitySources.enabled,
-      paused: opportunitySources.paused,
-      accessApproved: opportunitySources.accessApproved,
-      baseUrl: opportunitySources.baseUrl,
-      sourceType: opportunitySources.sourceType,
-    })
+    .select()
     .from(opportunitySources)
     .where(eq(opportunitySources.id, input.sourceId))
     .limit(1);
-  if (!source || !source.enabled || source.paused || !source.accessApproved) {
-    throw new Error('Discovery source must be enabled and access-approved before importing.');
+  if (!source) throw new DiscoveryPermissionError('Discovery source was not found.');
+  const permission = assessDiscoveryPermission(source);
+  if (!permission.allowed) {
+    throw new DiscoveryPermissionError(
+      permission.reason ?? 'Discovery source permission is invalid.',
+    );
   }
-  if (new URL(input.sourceUrl).hostname.toLowerCase() !==
-      new URL(source.baseUrl).hostname.toLowerCase()) {
-    throw new Error('Candidate source URL does not match the approved source domain.');
+  if (!isContentWithinDiscoveryPermission(permission, input.category)) {
+    throw new DiscoveryPermissionError(
+      'Current source permission does not cover this opportunity content.',
+    );
   }
-  if (source.sourceType === 'html') {
-    const htmlSource = getConfiguredHtmlSource(source.baseUrl);
-    if (!htmlSource || input.sourceUrl !== htmlSource.pageUrl) {
-      throw new Error('Candidate source URL must match its configured official source page.');
-    }
-  }
-  if (
-    source.sourceType === 'html' &&
-    (!input.advertUrl || !isAllowlistedAdvertUrl(source.baseUrl, input.advertUrl))
-  ) {
-    throw new Error('HTML candidates require an allowlisted official advert document URL.');
-  }
+  validateCandidateSourceUrls(source, input);
   const normalizedTitle = normalizeDuplicateText(input.title);
   const normalizedOrganisation = normalizeDuplicateText(input.organisation);
   const exactContentMatch = normalizedTitle && normalizedOrganisation && input.closingDate
@@ -181,12 +212,6 @@ export async function recordDiscoveryCandidate(
     .from(opportunities)
     .where(or(...duplicateConditions)!)
     .limit(1);
-  if (existingOpportunity[0]) {
-    await database
-      .update(opportunities)
-      .set({ lastCheckedAt: new Date(), updatedAt: new Date() })
-      .where(eq(opportunities.id, existingOpportunity[0].id));
-  }
   const existingCandidate = await database
     .select()
     .from(opportunityDiscoveryCandidates)
@@ -235,9 +260,10 @@ export async function recordDiscoveryCandidate(
         : []),
     )!)
     .limit(1);
-  const exactDuplicate =
-    existingOpportunity.some(({ id }) => id !== existingCandidate[0]?.opportunityId) ||
-    Boolean(candidateDuplicate);
+  const exactOpportunityMatch = existingOpportunity.find(
+    ({ id }) => id !== existingCandidate[0]?.opportunityId,
+  );
+  const exactDuplicate = Boolean(exactOpportunityMatch || candidateDuplicate);
   let possibleDuplicate = false;
   if (!exactDuplicate && normalizedTitle && normalizedOrganisation) {
     const [possibleOpportunity] = await database
@@ -265,101 +291,260 @@ export async function recordDiscoveryCandidate(
     possibleDuplicate = Boolean(possibleOpportunity || possibleCandidate);
   }
   const duplicate = exactDuplicate ? 'exact' : possibleDuplicate ? 'possible' : 'none';
+  const reviewNotes = [
+    input.reviewNotes?.trim() || null,
+    duplicate === 'exact'
+      ? 'An exact match was found; do not approve this candidate as a new opportunity.'
+      : duplicate === 'possible'
+        ? 'A possible duplicate was found; compare it with existing records before approval.'
+        : null,
+  ].filter((note): note is string => Boolean(note)).join(' ');
+  const candidateInput = { ...input, reviewNotes: reviewNotes || null };
 
-  if (existingCandidate[0]) {
-    const existing = existingCandidate[0];
-    const changed = hasMeaningfulChanges(existing, input);
-    const [updated] = await database
-      .update(opportunityDiscoveryCandidates)
-      .set({
-        ...input,
-        externalIdentifier,
-        canonicalUrl,
-        status: exactDuplicate
-          ? 'duplicate'
-          : input.closingDate && isExpiredIsoDate(input.closingDate)
-            ? 'expired'
-            : 'pending_review',
-        ...(changed
-          ? {
-              verificationStatus: 'unverified' as const,
-              reviewNotes: 'Rediscovered advert content changed and is being revalidated automatically.',
-              reviewedBy: null,
-              reviewedAt: null,
-            }
-          : {}),
-        lastCheckedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(opportunityDiscoveryCandidates.id, existing.id))
-      .returning();
-    if (!updated) throw new Error('Unable to update the discovered candidate.');
-    return {
-      candidate: updated,
-      duplicate,
-    };
-  }
+  return database.transaction((transaction) =>
+    withLockedDiscoveryPermission(
+      async (verify) => {
+        const [lockedSource] = await transaction
+          .select()
+          .from(opportunitySources)
+          .where(eq(opportunitySources.id, input.sourceId))
+          .for('update')
+          .limit(1);
+        if (!lockedSource) {
+          throw new DiscoveryPermissionError('Discovery source was not found.');
+        }
+        validateCandidateSourceUrls(lockedSource, input);
+        return verify(lockedSource);
+      },
+      input.category,
+      async () => {
+        if (existingCandidate[0]) {
+          const existing = existingCandidate[0];
+          const changed = hasMeaningfulChanges(existing, candidateInput);
+          const [updated] = await transaction
+            .update(opportunityDiscoveryCandidates)
+            .set({
+              ...candidateInput,
+              opportunityId: existing.opportunityId ?? exactOpportunityMatch?.id ?? null,
+              externalIdentifier,
+              canonicalUrl,
+              status: exactDuplicate
+                ? 'duplicate'
+                : input.closingDate && isExpiredIsoDate(input.closingDate)
+                  ? 'expired'
+                  : !changed && existing.status === 'approved'
+                    ? 'approved'
+                    : !changed && existing.status === 'rejected'
+                      ? 'rejected'
+                      : 'pending_review',
+              ...(changed
+                ? {
+                    verificationStatus: 'unverified' as const,
+                    reviewNotes: 'Rediscovered advert content changed and is being revalidated automatically.',
+                    reviewedBy: null,
+                    reviewedAt: null,
+                  }
+                : {}),
+              lastCheckedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(opportunityDiscoveryCandidates.id, existing.id))
+            .returning();
+          if (!updated) throw new Error('Unable to update the discovered candidate.');
+          return {
+            candidate: updated,
+            duplicate,
+          };
+        }
 
-  const [candidate] = await database
-    .insert(opportunityDiscoveryCandidates)
-    .values({
-      ...input,
-      externalIdentifier,
-      canonicalUrl,
-      status: duplicate === 'exact'
-        ? 'duplicate'
-        : input.closingDate && isExpiredIsoDate(input.closingDate)
-          ? 'expired'
-          : 'pending_review',
-      lastCheckedAt: new Date(),
-    })
-    .onConflictDoNothing()
-    .returning();
-  if (candidate) return { candidate, duplicate };
+        const [candidate] = await transaction
+          .insert(opportunityDiscoveryCandidates)
+          .values({
+            ...candidateInput,
+            opportunityId: exactOpportunityMatch?.id ?? null,
+            externalIdentifier,
+            canonicalUrl,
+            status: duplicate === 'exact'
+              ? 'duplicate'
+              : input.closingDate && isExpiredIsoDate(input.closingDate)
+                ? 'expired'
+                : 'pending_review',
+            lastCheckedAt: new Date(),
+          })
+          .onConflictDoNothing()
+          .returning();
+        if (candidate) return { candidate, duplicate };
 
-  const [existingAfterConflict] = await database
-    .select()
-    .from(opportunityDiscoveryCandidates)
-    .where(or(
-      and(
-        eq(opportunityDiscoveryCandidates.sourceId, input.sourceId),
-        eq(opportunityDiscoveryCandidates.canonicalUrl, canonicalUrl),
-      )!,
-      ...(externalIdentifier
-        ? [
+        const [existingAfterConflict] = await transaction
+          .select()
+          .from(opportunityDiscoveryCandidates)
+          .where(or(
             and(
               eq(opportunityDiscoveryCandidates.sourceId, input.sourceId),
-              eq(opportunityDiscoveryCandidates.externalIdentifier, externalIdentifier),
+              eq(opportunityDiscoveryCandidates.canonicalUrl, canonicalUrl),
             )!,
-          ]
-        : []),
-    )!)
-    .limit(1);
-  if (!existingAfterConflict) {
-    throw new Error('Unable to load the concurrent discovery candidate.');
+            ...(externalIdentifier
+              ? [
+                  and(
+                    eq(opportunityDiscoveryCandidates.sourceId, input.sourceId),
+                    eq(opportunityDiscoveryCandidates.externalIdentifier, externalIdentifier),
+                  )!,
+                ]
+              : []),
+          )!)
+          .limit(1);
+        if (!existingAfterConflict) {
+          throw new Error('Unable to load the concurrent discovery candidate.');
+        }
+        const [updatedAfterConflict] = await transaction
+          .update(opportunityDiscoveryCandidates)
+          .set({
+            ...input,
+            opportunityId: existingAfterConflict.opportunityId ?? exactOpportunityMatch?.id ?? null,
+            externalIdentifier,
+            canonicalUrl,
+            lastCheckedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(opportunityDiscoveryCandidates.id, existingAfterConflict.id))
+          .returning();
+        if (!updatedAfterConflict) throw new Error('Unable to update the discovered candidate.');
+        return {
+          candidate: updatedAfterConflict,
+          duplicate: existingOpportunity.length > 0 ? 'exact' : duplicate,
+        };
+      },
+      new Date(),
+      permissionSnapshot,
+    ),
+  );
+}
+
+export async function recordAssistedOpportunityCandidate(
+  authorization: AssistedDiscoveryAuthorization,
+  input: AssistedOpportunityCandidate,
+): Promise<{
+  candidate: typeof opportunityDiscoveryCandidates.$inferSelect;
+  duplicate: 'none' | 'possible' | 'exact';
+}> {
+  const sourceUrl = validateAssistedDiscoveryUrl(input.sourceUrl);
+  if (
+    !input.advertUrl ||
+    validateAssistedDiscoveryUrl(input.advertUrl).hostname !== sourceUrl.hostname
+  ) {
+    throw new AssistedDiscoveryError('UNSAFE_DESTINATION');
   }
-  const [updatedAfterConflict] = await database
-    .update(opportunityDiscoveryCandidates)
-    .set({
-      ...input,
-      externalIdentifier,
-      canonicalUrl,
-      lastCheckedAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(eq(opportunityDiscoveryCandidates.id, existingAfterConflict.id))
-    .returning();
-  if (!updatedAfterConflict) throw new Error('Unable to update the discovered candidate.');
+  const database = getDatabase();
+  const [source] = await database
+    .select()
+    .from(opportunitySources)
+    .where(eq(opportunitySources.id, authorization.sourceId))
+    .limit(1);
+  if (
+    !source ||
+    !matchesDiscoveryPermissionSnapshot(source, authorization.permissionSnapshot)
+  ) {
+    throw new AssistedDiscoveryError('PERMISSION_REQUIRED');
+  }
+  const permission = assessDiscoveryPermission(source);
+  if (!permission.allowed ||
+      !isContentWithinDiscoveryPermission(permission, input.category)) {
+    throw new AssistedDiscoveryError('PERMISSION_REQUIRED');
+  }
+  if (!isAssistedUrlWithinSource(source, sourceUrl)) {
+    throw new AssistedDiscoveryError('UNSAFE_DESTINATION');
+  }
+  try {
+    return await recordDiscoveryCandidate(
+      { ...input, sourceId: source.id, runId: null },
+      authorization.permissionSnapshot,
+    );
+  } catch (error) {
+    if (error instanceof DiscoveryPermissionError) {
+      throw new AssistedDiscoveryError('PERMISSION_REQUIRED');
+    }
+    throw error;
+  }
+}
+
+export type AssistedExtractionDependencies = {
+  loadSource?: (
+    sourceId: string,
+  ) => Promise<(
+    DiscoveryPermissionSource &
+    Pick<typeof opportunitySources.$inferSelect, 'sourceType'>
+  ) | undefined>;
+  extract?: (
+    url: string,
+  ) => Promise<Awaited<ReturnType<typeof extractAssistedOpportunityFromUrl>>>;
+};
+
+export async function extractAssistedOpportunityFromAuthorizedSource(
+  urlValue: string,
+  authorization: AssistedDiscoveryAuthorization,
+  dependencies: AssistedExtractionDependencies = {},
+): Promise<Awaited<ReturnType<typeof extractAssistedOpportunityFromUrl>>> {
+  const url = validateAssistedDiscoveryUrl(urlValue);
+  const loadSource = dependencies.loadSource ?? (async (sourceId: string) => {
+    const [source] = await getDatabase()
+      .select()
+      .from(opportunitySources)
+      .where(eq(opportunitySources.id, sourceId))
+      .limit(1);
+    return source;
+  });
+  const source = await loadSource(authorization.sourceId);
+  if (
+    !source ||
+    !matchesDiscoveryPermissionSnapshot(source, authorization.permissionSnapshot) ||
+    !assessDiscoveryPermission(source).allowed
+  ) {
+    throw new AssistedDiscoveryError('PERMISSION_REQUIRED');
+  }
+  if (!isAssistedUrlWithinSource(source, url)) {
+    throw new AssistedDiscoveryError('UNSAFE_DESTINATION');
+  }
+  return (dependencies.extract ?? extractAssistedOpportunityFromUrl)(url.toString());
+}
+
+function isAssistedUrlWithinSource(
+  source: Pick<typeof opportunitySources.$inferSelect, 'sourceType' | 'baseUrl'>,
+  url: URL,
+): boolean {
+  if (source.sourceType !== 'html') return false;
+  const sourceUrl = new URL(source.baseUrl);
+  return url.origin === sourceUrl.origin &&
+    (url.toString() === sourceUrl.toString() ||
+      isAllowlistedAdvertUrl(source.baseUrl, url.toString()));
+}
+
+export async function authorizeAssistedOpportunityUrl(
+  urlValue: string,
+): Promise<AssistedDiscoveryAuthorization> {
+  const url = validateAssistedDiscoveryUrl(urlValue);
+  const sources = await getDatabase()
+    .select()
+    .from(opportunitySources)
+    .where(and(
+      eq(opportunitySources.enabled, true),
+      eq(opportunitySources.paused, false),
+      eq(opportunitySources.accessApproved, true),
+    ));
+  const source = sources.find((candidate) => {
+    const permission = assessDiscoveryPermission(candidate);
+    return permission.allowed && isAssistedUrlWithinSource(candidate, url);
+  });
+  if (!source) throw new AssistedDiscoveryError('PERMISSION_REQUIRED');
   return {
-    candidate: updatedAfterConflict,
-    duplicate: existingOpportunity.length > 0 ? 'exact' : duplicate,
+    sourceId: source.id,
+    permissionSnapshot: createDiscoveryPermissionSnapshot(source),
   };
 }
 
-async function publishOrRefreshCandidate(
+async function assessCandidateForReview(
   candidateId: string,
   duplicateFound: 'none' | 'possible' | 'exact' = 'none',
-): Promise<'published' | 'refreshed' | 'review' | 'duplicate' | 'expired' | 'rejected'> {
+): Promise<'review' | 'duplicate' | 'expired' | 'rejected' | 'unchanged'> {
   const database = getDatabase();
   const [candidate] = await database
     .select()
@@ -381,6 +566,7 @@ async function publishOrRefreshCandidate(
       termsUrl: opportunitySources.termsUrl,
       permissionExpiresAt: opportunitySources.permissionExpiresAt,
       permissionScope: opportunitySources.permissionScope,
+      accessNotes: opportunitySources.accessNotes,
     })
     .from(opportunitySources)
     .where(eq(opportunitySources.id, candidate.sourceId))
@@ -388,168 +574,83 @@ async function publishOrRefreshCandidate(
   const automaticSource: AutomaticDiscoverySource | null = source
     ? source
     : null;
-  const [existingOpportunity] = candidate.opportunityId
-    ? await database
-      .select({ status: opportunities.status })
-      .from(opportunities)
-      .where(eq(opportunities.id, candidate.opportunityId))
-      .limit(1)
-    : [];
-  const wasPublic = existingOpportunity?.status === 'published';
-  let publishedOpportunity: typeof opportunities.$inferSelect | undefined;
   const decision = await processAutomaticOpportunity(
     candidate,
     automaticSource,
     {
       async apply(decision: DiscoveryDecision) {
-        if (decision.outcome !== 'publish') {
-          const expired = decision.reasonCodes.includes('CLOSING_DATE_FUTURE');
-          const duplicate = decision.reasonCodes.includes('DUPLICATE_CHECK');
-          await database.transaction(async (transaction) => {
-            await transaction
-              .update(opportunityDiscoveryCandidates)
-              .set({
-                status: expired
-                  ? 'expired'
-                  : duplicate
-                    ? 'duplicate'
-                    : decision.outcome === 'reject'
-                      ? 'rejected'
-                      : 'pending_review',
-                decisionOutcome: decision.outcome,
-                decisionReasonCodes: decision.reasonCodes,
-                decisionAt: decision.decidedAt,
-                verificationStatus: 'unverified',
-                reviewNotes: decision.reasonCodes.length > 0
-                  ? `Automatic decision: ${decision.reasonCodes.join(', ')}`
-                  : null,
-                updatedAt: decision.decidedAt,
-              })
-              .where(eq(opportunityDiscoveryCandidates.id, candidate.id));
-            if (
-              candidate.opportunityId &&
-              shouldCloseExistingOpportunity(decision)
-            ) {
-              await transaction
-                .update(opportunities)
-                .set({ status: 'closed', lastCheckedAt: decision.decidedAt, updatedAt: decision.decidedAt })
-                .where(eq(opportunities.id, candidate.opportunityId));
-            }
-          });
-          return duplicate ? 'duplicate' : 'applied';
+        if (decision.outcome === 'publish') {
+          throw new Error('Discovery candidates must be approved by an administrator before publication.');
+        }
+        if (
+          ((candidate.status === 'approved' &&
+            candidate.verificationStatus === 'verified') ||
+            candidate.status === 'rejected') &&
+          decision.outcome === 'hold' &&
+          decision.reasonCodes.length === 1 &&
+          decision.reasonCodes[0] === 'ADMIN_REVIEW_REQUIRED'
+        ) {
+          return 'applied';
         }
 
-        const canonicalUrl = canonicalizeUrl(candidate.advertUrl ?? candidate.sourceUrl);
-        const duplicateConditions = [
-          eq(opportunities.canonicalUrl, canonicalUrl),
-          ...(candidate.officialApplicationUrl
-            ? [eq(
-                opportunities.officialApplicationUrl,
-                canonicalizeUrl(candidate.officialApplicationUrl),
-              )]
-            : []),
-          ...(candidate.title && candidate.organisation && candidate.closingDate
-            ? [and(
-                sql`lower(regexp_replace(${opportunities.title}, '[^a-zA-Z0-9]+', ' ', 'g')) = ${normalizeDuplicateText(candidate.title)}`,
-                sql`lower(regexp_replace(${opportunities.organisation}, '[^a-zA-Z0-9]+', ' ', 'g')) = ${normalizeDuplicateText(candidate.organisation)}`,
-                eq(opportunities.closingDate, candidate.closingDate),
-              )!]
-            : []),
-        ];
-        let duplicate = false;
+        const expired = decision.reasonCodes.includes('CLOSING_DATE_FUTURE');
+        const duplicate = decision.reasonCodes.includes('DUPLICATE_CHECK');
+        const candidateChanged = candidate.decisionReasonCodes.includes('CANDIDATE_CHANGED') ||
+          candidate.reviewNotes?.includes('Rediscovered advert content changed') === true;
+        const decisionReasonCodes = candidateChanged
+          ? [...new Set([...decision.reasonCodes, 'CANDIDATE_CHANGED'])]
+          : decision.reasonCodes;
         await database.transaction(async (transaction) => {
-          const matches = await transaction
-            .select({ id: opportunities.id })
-            .from(opportunities)
-            .where(and(
-              or(...duplicateConditions)!,
-              ...(candidate.opportunityId
-                ? [sql`${opportunities.id} <> ${candidate.opportunityId}`]
-                : []),
-            )!)
-            .limit(1);
-          if (matches.length > 0) {
-            duplicate = true;
-            return;
-          }
-
-          const opportunityValues = {
-            title: candidate.title!,
-            description: candidate.description!,
-            category: candidate.category!,
-            organisation: candidate.organisation!,
-            requirements: candidate.requirements,
-            educationRequirements: candidate.educationRequirements,
-            eligibilityRequirements: candidate.eligibilityRequirements,
-            skillsRequirements: candidate.skillsRequirements,
-            location: candidate.location!,
-            openingDate: candidate.openingDate,
-            closingDate: candidate.closingDate!,
-            fundingBenefits: candidate.fundingBenefits,
-            applicationInstructions: candidate.applicationInstructions,
-            officialApplicationUrl: candidate.officialApplicationUrl!,
-            sourceName: source?.name ?? null,
-            sourceUrl: candidate.sourceUrl,
-            advertUrl: candidate.advertUrl,
-            sourceId: candidate.sourceId,
-            sourceExternalId: candidate.externalIdentifier,
-            canonicalUrl,
-            verificationStatus: 'unverified',
-            lastCheckedAt: decision.decidedAt,
-            status: 'published',
-          } as const;
-          const [opportunity] = candidate.opportunityId
-            ? await transaction
-              .update(opportunities)
-              .set({ ...opportunityValues, updatedAt: decision.decidedAt })
-              .where(eq(opportunities.id, candidate.opportunityId))
-              .returning()
-            : await transaction
-              .insert(opportunities)
-              .values(opportunityValues)
-              .returning();
-          if (!opportunity) throw new Error('Automatic publication did not create an opportunity.');
-          publishedOpportunity = opportunity;
           await transaction
             .update(opportunityDiscoveryCandidates)
             .set({
-              status: 'auto_published',
-              decisionOutcome: 'publish',
-              decisionReasonCodes: decision.reasonCodes,
+              status: expired
+                ? 'expired'
+                : duplicate
+                  ? 'duplicate'
+                  : decision.outcome === 'reject'
+                    ? 'rejected'
+                    : 'pending_review',
+              decisionOutcome: decision.outcome,
+              decisionReasonCodes,
               decisionAt: decision.decidedAt,
               verificationStatus: 'unverified',
-              reviewNotes: null,
-              opportunityId: opportunity.id,
-              lastCheckedAt: decision.decidedAt,
+              reviewNotes: [
+                candidateChanged
+                  ? 'Rediscovered advert content changed and is being revalidated automatically.'
+                  : null,
+                decision.reasonCodes.length > 0
+                  ? `Automatic decision: ${decision.reasonCodes.join(', ')}`
+                  : null,
+              ].filter((note): note is string => Boolean(note)).join(' ') || null,
               updatedAt: decision.decidedAt,
             })
             .where(eq(opportunityDiscoveryCandidates.id, candidate.id));
         });
-        if (duplicate) return 'duplicate';
-        return 'applied';
+        return duplicate ? 'duplicate' : 'applied';
       },
     },
     {
       duplicate: candidate.status === 'duplicate' ? 'exact' : duplicateFound,
-      publicationEnabled: isAutomaticDiscoveryPublicationEnabled(),
     },
   );
-  if (decision.outcome === 'publish' && publishedOpportunity && !wasPublic) {
-    await recordNewOpportunityNotifications(publishedOpportunity);
-  }
   if (decision.reasonCodes.includes('DUPLICATE_CHECK')) {
     return 'duplicate';
   }
-  if (decision.outcome === 'publish') return wasPublic ? 'refreshed' : 'published';
   if (decision.reasonCodes.includes('CLOSING_DATE_FUTURE')) return 'expired';
   if (decision.outcome === 'reject') return 'rejected';
+  if (
+    ((candidate.status === 'approved' &&
+      candidate.verificationStatus === 'verified') ||
+      candidate.status === 'rejected') &&
+    decision.reasonCodes.includes('ADMIN_REVIEW_REQUIRED')
+  ) return 'unchanged';
   return 'review';
 }
 
 async function runDiscoverySources(
   adminUserId: string | null,
   approvedOnly: boolean,
-  schedulerIntervalMs?: number,
   deploymentSourceUrls?: string[],
 ): Promise<{ runs: (typeof opportunityDiscoveryRuns.$inferSelect)[] }> {
   const database = getDatabase();
@@ -562,6 +663,10 @@ async function runDiscoverySources(
     enabled: opportunitySources.enabled,
     paused: opportunitySources.paused,
     accessApproved: opportunitySources.accessApproved,
+    termsUrl: opportunitySources.termsUrl,
+    permissionExpiresAt: opportunitySources.permissionExpiresAt,
+    permissionScope: opportunitySources.permissionScope,
+    accessNotes: opportunitySources.accessNotes,
     pollIntervalMinutes: opportunitySources.pollIntervalMinutes,
     lastCheckedAt: opportunitySources.lastCheckedAt,
   };
@@ -586,29 +691,10 @@ async function runDiscoverySources(
       : [];
 
   const now = new Date();
-  const dueSources = schedulerIntervalMs === undefined
-    ? sources
-    : sources.filter((source) => {
-        const effectiveInterval = Math.min(
-          source.pollIntervalMinutes * 60_000,
-          schedulerIntervalMs,
-        );
-        return !source.lastCheckedAt ||
-          now.getTime() - source.lastCheckedAt.getTime() >= effectiveInterval;
-      });
-  const runs: (typeof opportunityDiscoveryRuns.$inferSelect)[] = [];
-
-  await closeExpiredOpportunitiesIfConfiguredSources(
-    approvedOnly,
-    deploymentSourceUrls,
-    async () => database
-      .update(opportunities)
-      .set({ status: 'closed', updatedAt: now })
-      .where(and(
-        eq(opportunities.status, 'published'),
-        sql`${opportunities.closingDate} < CURRENT_DATE`,
-      )),
+  const dueSources = sources.filter((source) =>
+    isDiscoverySourceDue(source.lastCheckedAt, source.pollIntervalMinutes, now),
   );
+  const runs: (typeof opportunityDiscoveryRuns.$inferSelect)[] = [];
 
   if (dueSources.length === 0) {
     const [run] = await database
@@ -666,13 +752,14 @@ async function runDiscoverySources(
           organisation: source.publisherName,
         }
       : undefined;
-    const runStatus = !source.accessApproved
+    const permission = assessDiscoveryPermission(source, now);
+    const runStatus = !permission.allowed
       ? 'skipped' as const
       : htmlConfig || feedConfig
           ? 'running' as const
           : 'skipped' as const;
-    const skipReason = !source.accessApproved
-      ? 'Source access approval is required.'
+    const skipReason = !permission.allowed
+      ? permission.reason
       : !htmlConfig && !feedConfig
         ? 'No adapter is implemented for this source type.'
         : source.sourceType === 'html' && !htmlConfig
@@ -691,17 +778,52 @@ async function runDiscoverySources(
       .returning();
     if (!run) throw new Error('Unable to create the discovery run record.');
     if (runStatus === 'skipped' || (!htmlConfig && !feedConfig)) {
+      await database
+        .update(opportunitySources)
+        .set({ lastCheckedAt: now, updatedAt: now })
+        .where(eq(opportunitySources.id, source.id));
       runs.push(run);
       return;
     }
 
+    const [currentSource] = await database
+      .select(sourceProjection)
+      .from(opportunitySources)
+      .where(eq(opportunitySources.id, source.id))
+      .limit(1);
+    const currentPermission = currentSource
+      ? assessDiscoveryPermission(currentSource)
+      : null;
+    if (
+      !currentSource ||
+      !matchesDiscoveryPermissionSnapshot(source, createDiscoveryPermissionSnapshot(currentSource)) ||
+      !currentPermission?.allowed
+    ) {
+      const errorSummary = !currentSource
+        ? 'Discovery source was removed before retrieval began.'
+        : 'Discovery source permission or configuration changed before retrieval began.';
+      const [skipped] = await database
+        .update(opportunityDiscoveryRuns)
+        .set({
+          status: 'skipped',
+          errorSummary,
+          finishedAt: new Date(),
+        })
+        .where(eq(opportunityDiscoveryRuns.id, run.id))
+        .returning();
+      if (!skipped) throw new Error('Unable to record the skipped discovery run.');
+      runs.push(skipped);
+      return;
+    }
+
+    const permissionSnapshot = createDiscoveryPermissionSnapshot(currentSource);
     let discoveredCount = 0;
-    let importedCount = 0;
     let reviewCount = 0;
     let duplicateCount = 0;
     let expiredCount = 0;
-    let refreshedCount = 0;
     let rejectedCount = 0;
+    let permissionBlockedCount = 0;
+    let candidateFailureCount = 0;
     try {
       const discovery = htmlConfig
         ? await discoverHtmlSource(htmlConfig)
@@ -710,36 +832,54 @@ async function runDiscoverySources(
             baseUrl: source.baseUrl,
             sourceType: source.sourceType as 'api' | 'rss',
           });
-      for (const input of discovery.candidates) {
+      await runIsolatedSourceJobs(discovery.candidates, async (input) => {
+        if (!isContentWithinDiscoveryPermission(currentPermission, input.category)) {
+          permissionBlockedCount += 1;
+          return;
+        }
         const recorded = await recordDiscoveryCandidate({
           sourceId: source.id,
           runId: run.id,
           ...input,
-        });
+        }, permissionSnapshot);
         discoveredCount += 1;
-        const outcome = await publishOrRefreshCandidate(recorded.candidate.id, recorded.duplicate);
-        if (outcome === 'published') importedCount += 1;
-        if (outcome === 'refreshed') refreshedCount += 1;
+        const outcome = await assessCandidateForReview(
+          recorded.candidate.id,
+          recorded.duplicate,
+        );
         if (outcome === 'duplicate' || recorded.duplicate === 'exact') duplicateCount += 1;
         if (outcome === 'expired') expiredCount += 1;
         if (outcome === 'review') reviewCount += 1;
         if (outcome === 'rejected') rejectedCount += 1;
-      }
+      }, (input, error) => {
+        candidateFailureCount += 1;
+        console.error('A discovered candidate could not be recorded for review.', {
+          sourceId: source.id,
+          runId: run.id,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        });
+      });
+      const partialOutcome = discovery.warnings.length > 0 ||
+        permissionBlockedCount > 0 ||
+        candidateFailureCount > 0;
       const [completed] = await database
         .update(opportunityDiscoveryRuns)
         .set({
           status: 'completed',
           discoveredCount,
-          importedCount,
+          importedCount: 0,
           reviewCount,
           duplicateCount,
-          errorSummary: discovery.warnings.length > 0
-            ? 'Some advert documents could not be fully read; candidates were retained for review.'
+          errorSummary: partialOutcome
+            ? 'Discovery completed with partial results; see run details for skipped or failed items.'
             : null,
           details: {
+            processingOutcome: partialOutcome ? 'partial' : 'complete',
+            candidateSavedCount: discoveredCount,
             expiredCount,
-            refreshedCount,
             rejectedCount,
+            permissionBlockedCount,
+            candidateFailureCount,
             warningCount: discovery.warnings.length,
             warnings: discovery.warnings,
           },
@@ -764,10 +904,15 @@ async function runDiscoverySources(
         .set({
           status: 'failed',
           discoveredCount,
-          importedCount,
+          importedCount: 0,
           reviewCount,
           duplicateCount,
-          details: { expiredCount, refreshedCount, rejectedCount },
+          details: {
+            candidateSavedCount: discoveredCount,
+            expiredCount,
+            rejectedCount,
+            permissionBlockedCount,
+          },
           errorSummary: safeMessage,
           finishedAt: new Date(),
         })
@@ -824,13 +969,13 @@ export async function startManualDiscoveryRun(adminUserId: string): Promise<{
 }
 
 export async function startScheduledDiscoveryRun(
-  schedulerIntervalMs: number,
+  _schedulerIntervalMs: number,
   deploymentSourceUrls: string[],
 ): Promise<void> {
   const result = await withAdvisoryLock(
     discoveryLockNamespace,
     discoveryLockKey,
-    () => runDiscoverySources(null, true, schedulerIntervalMs, deploymentSourceUrls),
+    () => runDiscoverySources(null, true, deploymentSourceUrls),
   );
   if (!result) {
     await recordSkippedRun(null, 'Another opportunity discovery run is already in progress.');

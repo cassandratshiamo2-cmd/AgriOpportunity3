@@ -1,6 +1,10 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
+import { resolveApiBaseUrl } from './api-origin';
+
+const apiRequestTimeoutMs = 20_000;
+
 export type ApiError = Error & {
   status: number;
   method: string;
@@ -51,10 +55,13 @@ function getApiOrigin(baseUrl: string): string {
 }
 
 function getApiBaseUrl(): string {
-  const configured = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, '');
-  if (Platform.OS === 'web') return 'http://localhost:3000';
-  return 'http://10.0.2.2:3000';
+  return resolveApiBaseUrl(
+    process.env.EXPO_PUBLIC_API_BASE_URL,
+    Platform.OS === 'web' ? 'web' : 'native',
+    Platform.OS === 'web' && typeof window !== 'undefined'
+      ? window.location.hostname
+      : undefined,
+  );
 }
 
 export async function apiRequest<T>(
@@ -72,14 +79,23 @@ export async function apiRequest<T>(
   headers.set('x-agri-csrf', '1');
   if (accessToken) headers.set('authorization', `Bearer ${accessToken}`);
 
+  const requestController = new AbortController();
+  const timeoutId = setTimeout(() => requestController.abort(), apiRequestTimeoutMs);
+  const abortRequest = () => requestController.abort(options.signal?.reason);
+  if (options.signal?.aborted) abortRequest();
+  else options.signal?.addEventListener('abort', abortRequest, { once: true });
+
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/api${path}`, {
       ...options,
       headers,
+      signal: requestController.signal,
       credentials: 'include',
     });
   } catch (requestError) {
+    clearTimeout(timeoutId);
+    options.signal?.removeEventListener('abort', abortRequest);
     if (process.env.NODE_ENV !== 'production') {
       console.warn('[API] Network request failed.', {
         method,
@@ -90,10 +106,15 @@ export async function apiRequest<T>(
     }
     throw Object.assign(
       new Error(
-        `Network request failed (${method} ${path}). Check API reachability, browser CORS, or HTTPS certificate configuration.`,
+        requestController.signal.aborted
+          ? `Request timed out or was cancelled (${method} ${path}).`
+          : `Network request failed (${method} ${path}). Check API reachability, browser CORS, or HTTPS certificate configuration.`,
       ),
       { status: 0, method, path },
     ) as ApiError;
+  } finally {
+    clearTimeout(timeoutId);
+    options.signal?.removeEventListener('abort', abortRequest);
   }
   if (response.status === 204) return undefined as T;
 

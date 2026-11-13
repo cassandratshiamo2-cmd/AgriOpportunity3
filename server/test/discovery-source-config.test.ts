@@ -16,10 +16,12 @@ import { opportunitySources } from '../src/db/schema/opportunity-discovery.js';
 const now = new Date('2026-11-09T12:00:00.000Z');
 const validPermission = {
   basis: 'written_permission',
-  scope: ['collection', 'republication', 'attribution', 'polling'],
+  scope: ['access', 'extraction', 'storage', 'republication', 'attribution', 'polling'],
+  permittedContent: ['Bursary', 'Internship'],
   evidenceUrl: 'https://example.org/permission',
   reviewedBy: 'Source owner',
   reviewedAt: '2026-11-08T12:00:00.000Z',
+  validFrom: '2026-11-08T12:00:00.000Z',
   expiresAt: '2027-11-08T12:00:00.000Z',
 } as const;
 

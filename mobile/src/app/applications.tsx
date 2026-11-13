@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,6 +16,14 @@ import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { authenticatedApiRequest } from '@/services/api';
 import type { Opportunity } from '@/components/opportunity-card';
+import { navigateBackOrFallback } from '@/services/navigation-history';
+import {
+  appendChecklistItem,
+  getChecklistProgress,
+  removeChecklistItem,
+  toggleChecklistItem,
+  type ChecklistItem,
+} from '@/services/application-checklist';
 
 const statuses = [
   'Interested',
@@ -26,7 +35,6 @@ const statuses = [
 ] as const;
 
 type ApplicationStatus = (typeof statuses)[number];
-type ChecklistItem = { id: string; taskTitle: string; isCompleted: boolean };
 type Application = {
   id: string;
   status: ApplicationStatus;
@@ -136,7 +144,20 @@ export default function ApplicationsScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <View style={styles.screen}>
         <View style={styles.header}>
-          <Text style={styles.title}>Application tracker</Text>
+          <View style={styles.headerRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
+              onPress={() => navigateBackOrFallback(
+                router.canGoBack(),
+                () => router.back(),
+                () => router.replace('/(tabs)/home'),
+              )}
+              style={styles.backButton}>
+              <Text style={styles.backText}>‹</Text>
+            </Pressable>
+            <Text style={styles.title}>Application tracker</Text>
+          </View>
           <Text style={styles.subtitle}>Keep track of your opportunity progress</Text>
         </View>
 
@@ -238,18 +259,31 @@ function ApplicationCard({
   onChecklistChange: (checklist: ChecklistItem[]) => Promise<void>;
 }) {
   const [newTask, setNewTask] = useState('');
+  const [isAddTaskOpen, setIsAddTaskOpen] = useState(false);
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const checklistProgress = getChecklistProgress(entry.checklist);
+
+  function closeAddTask() {
+    if (isBusy) return;
+    setIsAddTaskOpen(false);
+    setNewTask('');
+    setTaskError(null);
+  }
 
   async function addTask() {
     const taskTitle = newTask.trim();
     if (!taskTitle || isBusy) return;
+    setTaskError(null);
     try {
-      await onChecklistChange([
-        ...entry.checklist,
-        { id: `new-${Date.now()}`, taskTitle, isCompleted: false },
-      ]);
+      await onChecklistChange(appendChecklistItem(
+        entry.checklist,
+        taskTitle,
+        `new-${Date.now()}`,
+      ));
       setNewTask('');
-    } catch {
-      return;
+      setIsAddTaskOpen(false);
+    } catch (error) {
+      setTaskError(error instanceof Error ? error.message : 'Unable to save the task.');
     }
   }
 
@@ -293,53 +327,108 @@ function ApplicationCard({
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>Preparation checklist</Text>
         <Text style={styles.checklistCount}>
-          {entry.checklist.filter((item) => item.isCompleted).length}/{entry.checklist.length}
+          {checklistProgress.completed}/{checklistProgress.total}
         </Text>
       </View>
       {entry.checklist.map((item) => (
-        <Pressable
-          key={item.id}
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: item.isCompleted, disabled: isBusy }}
-          disabled={isBusy}
-          onPress={() => void onChecklistChange(entry.checklist.map((current) =>
-            current.id === item.id
-              ? { ...current, isCompleted: !current.isCompleted }
-              : current)).catch(() => undefined)}
-          style={({ pressed }) => [styles.checklistItem, pressed && styles.pressed]}>
-          <View style={[styles.checkbox, item.isCompleted && styles.checkboxSelected]}>
-            {item.isCompleted ? <Text style={styles.checkmark}>✓</Text> : null}
-          </View>
-          <Text style={[styles.checklistText, item.isCompleted && styles.checklistTextDone]}>
-            {item.taskTitle}
-          </Text>
-        </Pressable>
+        <View key={item.id} style={styles.checklistItem}>
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: item.isCompleted, disabled: isBusy }}
+            disabled={isBusy}
+            onPress={() => void onChecklistChange(
+              toggleChecklistItem(entry.checklist, item.id),
+            ).catch(() => undefined)}
+            style={({ pressed }) => [styles.checklistToggle, pressed && styles.pressed]}>
+            <View style={[styles.checkbox, item.isCompleted && styles.checkboxSelected]}>
+              {item.isCompleted ? <Text style={styles.checkmark}>✓</Text> : null}
+            </View>
+            <Text style={[styles.checklistText, item.isCompleted && styles.checklistTextDone]}>
+              {item.taskTitle}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Remove checklist task: ${item.taskTitle}`}
+            accessibilityState={{ disabled: isBusy }}
+            disabled={isBusy}
+            onPress={() => void onChecklistChange(
+              removeChecklistItem(entry.checklist, item.id),
+            ).catch(() => undefined)}
+            style={({ pressed }) => [styles.removeTaskButton, pressed && styles.pressed]}>
+            <Text style={styles.removeTaskText}>Remove</Text>
+          </Pressable>
+        </View>
       ))}
       <View style={styles.addTaskRow}>
-        <TextInput
-          accessibilityLabel="New checklist task"
-          value={newTask}
-          onChangeText={setNewTask}
-          onSubmitEditing={() => void addTask()}
-          maxLength={250}
-          placeholder="Add your own preparation task"
-          placeholderTextColor={AgriColors.muted}
-          returnKeyType="done"
-          style={styles.taskInput}
-        />
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Add checklist task"
-          disabled={!newTask.trim() || isBusy}
-          onPress={() => void addTask()}
+          accessibilityLabel="Add preparation task"
+          accessibilityState={{ disabled: isBusy }}
+          disabled={isBusy}
+          onPress={() => {
+            setTaskError(null);
+            setIsAddTaskOpen(true);
+          }}
           style={({ pressed }) => [
             styles.addTaskButton,
-            (!newTask.trim() || isBusy) && styles.addTaskButtonDisabled,
+            isBusy && styles.addTaskButtonDisabled,
             pressed && styles.pressed,
           ]}>
           <Text style={styles.addTaskText}>Add</Text>
         </Pressable>
       </View>
+      <Modal
+        animationType="fade"
+        transparent
+        visible={isAddTaskOpen}
+        onRequestClose={closeAddTask}>
+        <View style={styles.taskModalBackdrop}>
+          <View style={styles.taskModal}>
+            <Text style={styles.taskModalTitle}>Add preparation task</Text>
+            <Text style={styles.taskModalDescription}>
+              Add a personal reminder for this opportunity.
+            </Text>
+            <TextInput
+              accessibilityLabel="New checklist task"
+              editable={!isBusy}
+              value={newTask}
+              onChangeText={setNewTask}
+              onSubmitEditing={() => void addTask()}
+              maxLength={250}
+              placeholder="For example, update your CV"
+              placeholderTextColor={AgriColors.muted}
+              returnKeyType="done"
+              style={styles.taskModalInput}
+            />
+            {taskError ? (
+              <Text accessibilityLiveRegion="polite" style={styles.taskModalError}>
+                {taskError}
+              </Text>
+            ) : null}
+            <View style={styles.taskModalActions}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isBusy}
+                onPress={closeAddTask}
+                style={({ pressed }) => [styles.taskModalCancel, pressed && styles.pressed]}>
+                <Text style={styles.taskModalCancelText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!newTask.trim() || isBusy}
+                onPress={() => void addTask()}
+                style={({ pressed }) => [
+                  styles.taskModalSubmit,
+                  (!newTask.trim() || isBusy) && styles.addTaskButtonDisabled,
+                  pressed && styles.pressed,
+                ]}>
+                <Text style={styles.taskModalSubmitText}>{isBusy ? 'Saving…' : 'Save task'}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -357,12 +446,32 @@ const styles = StyleSheet.create({
     backgroundColor: AgriColors.canvas,
   },
   header: {
-    paddingHorizontal: 18,
-    paddingTop: 16,
+    minHeight: 56,
+    paddingHorizontal: 16,
+    paddingTop: 12,
     paddingBottom: 14,
     backgroundColor: AgriColors.paper,
+    borderBottomWidth: 1,
+    borderBottomColor: AgriColors.border,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  backButton: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backText: {
+    color: AgriColors.text,
+    fontSize: 28,
+    lineHeight: 30,
   },
   title: {
+    flexShrink: 1,
     color: AgriColors.text,
     fontSize: 20,
     fontWeight: '700',
@@ -455,7 +564,13 @@ const styles = StyleSheet.create({
     fontSize: 10,
   },
   checklistItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  checklistToggle: {
     minHeight: 35,
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 9,
@@ -489,20 +604,12 @@ const styles = StyleSheet.create({
   },
   addTaskRow: {
     flexDirection: 'row',
-    gap: 8,
-  },
-  taskInput: {
-    flex: 1,
-    minHeight: 40,
-    paddingHorizontal: 10,
-    borderWidth: 1,
-    borderColor: AgriColors.border,
-    borderRadius: 8,
-    color: AgriColors.text,
-    fontSize: 11,
+    justifyContent: 'flex-end',
   },
   addTaskButton: {
-    minWidth: 48,
+    minHeight: 38,
+    minWidth: 64,
+    paddingHorizontal: 14,
     borderRadius: 8,
     backgroundColor: AgriColors.forest,
     alignItems: 'center',
@@ -512,6 +619,81 @@ const styles = StyleSheet.create({
     opacity: 0.45,
   },
   addTaskText: {
+    color: AgriColors.paper,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  removeTaskButton: {
+    minHeight: 35,
+    paddingHorizontal: 8,
+    justifyContent: 'center',
+  },
+  removeTaskText: {
+    color: '#A63732',
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  taskModalBackdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 20,
+    backgroundColor: 'rgba(0, 0, 0, 0.42)',
+  },
+  taskModal: {
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center',
+    padding: 18,
+    gap: 12,
+    borderRadius: 14,
+    backgroundColor: AgriColors.paper,
+  },
+  taskModalTitle: {
+    color: AgriColors.text,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  taskModalDescription: {
+    color: AgriColors.muted,
+    fontSize: 12,
+  },
+  taskModalInput: {
+    minHeight: 42,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 8,
+    color: AgriColors.text,
+    fontSize: 12,
+  },
+  taskModalError: {
+    color: '#A63732',
+    fontSize: 11,
+  },
+  taskModalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  taskModalCancel: {
+    minHeight: 38,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+  },
+  taskModalCancelText: {
+    color: AgriColors.muted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  taskModalSubmit: {
+    minHeight: 38,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: AgriColors.forest,
+  },
+  taskModalSubmitText: {
     color: AgriColors.paper,
     fontSize: 11,
     fontWeight: '700',

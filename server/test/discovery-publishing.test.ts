@@ -5,6 +5,7 @@ import type { opportunityDiscoveryCandidates } from '../src/db/schema/index.js';
 import {
   getAutomaticPublicationErrors,
 } from '../src/services/discovery-publishing.js';
+import { serializeDiscoveryPermissionNotes } from '../src/services/discovery-permission.js';
 import { newMatchNotificationDedupeKey } from '../src/services/notification-service.js';
 
 const candidate: typeof opportunityDiscoveryCandidates.$inferSelect = {
@@ -42,7 +43,18 @@ const source = {
   baseUrl: 'https://www.namc.co.za/careers/advertised-vacancies/',
   sourceType: 'html',
   enabled: true,
+  paused: false,
   accessApproved: true,
+  termsUrl: 'https://www.namc.co.za/reuse-terms',
+  permissionExpiresAt: null,
+  permissionScope: ['access', 'extraction', 'storage', 'republication', 'attribution', 'polling'],
+  accessNotes: serializeDiscoveryPermissionNotes({
+    basis: 'written_permission',
+    validFrom: '2026-11-08T00:00:00.000Z',
+    reviewedBy: 'Test reviewer',
+    reviewedAt: '2026-11-08T00:00:00.000Z',
+    permittedContent: ['Internship'],
+  }),
 } as const;
 
 test('automatic publication requires approved source and complete current official advert details', () => {
@@ -63,7 +75,7 @@ test('incomplete, expired, insecure-link, and unapproved-source records stay unp
     officialApplicationUrl: 'http://www.namc.co.za/apply',
   }, { ...source, accessApproved: false }, new Date('2026-11-09T12:00:00Z'));
 
-  assert.ok(errors.some((error) => error.includes('access-approved')));
+  assert.ok(errors.some((error) => error.includes('not approved')));
   assert.ok(errors.some((error) => error.includes('location')));
   assert.ok(errors.some((error) => error.includes('requirements')));
   assert.ok(errors.some((error) => error.includes('Expired')));

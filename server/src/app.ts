@@ -8,7 +8,7 @@ import savedOpportunitiesRouter from './routes/saved-opportunities.js';
 import applicationsRouter from './routes/applications.js';
 import notificationsRouter from './routes/notifications.js';
 import organizationsRouter from './routes/organizations.js';
-import adminDiscoveryRouter from './routes/admin-discovery.js';
+import { createAdminOpportunityRouter } from './routes/admin-opportunities.js';
 import { getDatabase } from './db/client.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { webCors } from './middleware/web-cors.js';
@@ -34,7 +34,7 @@ app.use('/api/saved-opportunities', savedOpportunitiesRouter);
 app.use('/api/applications', applicationsRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/organizations', organizationsRouter);
-app.use('/api/admin/discovery', adminDiscoveryRouter);
+app.use('/api/admin/opportunities', createAdminOpportunityRouter());
 app.use(errorHandler);
 
 export default app;

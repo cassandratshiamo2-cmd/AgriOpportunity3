@@ -38,9 +38,17 @@ function readDiscoveryIntervalHours(value: string | undefined): number {
 
 export function readAutomaticOpportunityPublishing(value: string | undefined): boolean {
   if (value === undefined || value.trim() === '') return false;
-  if (value === 'true') return true;
   if (value === 'false') return false;
-  throw new Error('AUTOMATIC_OPPORTUNITY_PUBLISHING must be either true or false.');
+  throw new Error(
+    'AUTOMATIC_OPPORTUNITY_PUBLISHING cannot be enabled; discovered opportunities require administrator approval.',
+  );
+}
+
+export function readPublicAdminRegistration(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized || normalized === 'false') return false;
+  if (normalized === 'true') return true;
+  throw new Error('ALLOW_PUBLIC_ADMIN_REGISTRATION must be true or false.');
 }
 
 const opportunityDiscoveryIntervalHours = readDiscoveryIntervalHours(
@@ -48,6 +56,9 @@ const opportunityDiscoveryIntervalHours = readDiscoveryIntervalHours(
 );
 const automaticOpportunityPublishingEnabled = readAutomaticOpportunityPublishing(
   process.env.AUTOMATIC_OPPORTUNITY_PUBLISHING,
+);
+const publicAdminRegistrationEnabled = readPublicAdminRegistration(
+  process.env.ALLOW_PUBLIC_ADMIN_REGISTRATION,
 );
 const opportunityDiscoveryConfigPath = readOptionalAbsolutePath(
   process.env.OPPORTUNITY_DISCOVERY_CONFIG_PATH,
@@ -207,6 +218,7 @@ export const env = {
   opportunityDiscoveryIntervalMs: opportunityDiscoveryIntervalHours * 60 * 60 * 1_000,
   opportunityDiscoveryConfigPath,
   automaticOpportunityPublishingEnabled,
+  publicAdminRegistrationEnabled,
   auth: {
     accessTokenSecret: authEnvironmentResult.data.ACCESS_TOKEN_SECRET,
     accessTokenIssuer: authEnvironmentResult.data.ACCESS_TOKEN_ISSUER,

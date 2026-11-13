@@ -8,11 +8,9 @@ import test from 'node:test';
 import { resolve } from 'node:path';
 
 import type { opportunityDiscoveryCandidates, opportunities } from '../src/db/schema/index.js';
-import {
-  processAutomaticOpportunity,
-  shouldCloseExistingOpportunity,
-} from '../src/services/automatic-opportunity-publisher.js';
+import { processAutomaticOpportunity } from '../src/services/automatic-opportunity-publisher.js';
 import { canonicalizeUrl } from '../src/services/discovery-validation.js';
+import { serializeDiscoveryPermissionNotes } from '../src/services/discovery-permission.js';
 import { discoverFeedSource } from '../src/services/feed-opportunity-discovery-adapter.js';
 import { runIsolatedSourceJobs } from '../src/services/isolated-source-jobs.js';
 import { createDiscoveryScheduler } from '../src/services/discovery-scheduler.js';
@@ -54,7 +52,14 @@ const source: AutomaticDiscoverySource = {
   accessApproved: true,
   termsUrl: 'https://agency.example.org/reuse-terms',
   permissionExpiresAt: null,
-  permissionScope: ['collection', 'republication', 'attribution', 'polling'],
+  permissionScope: ['access', 'extraction', 'storage', 'republication', 'attribution', 'polling'],
+  accessNotes: serializeDiscoveryPermissionNotes({
+    basis: 'written_permission',
+    validFrom: '2025-12-01T00:00:00.000Z',
+    reviewedBy: 'Test reviewer',
+    reviewedAt: '2025-12-01T00:00:00.000Z',
+    permittedContent: ['Internship'],
+  }),
 };
 
 function makeCandidate(overrides: Partial<Candidate> = {}): Candidate {
@@ -175,9 +180,6 @@ function createTestStore() {
 
         if (decision.outcome === 'publish') {
           listings.set(candidate.opportunityId ?? candidate.id, makeOpportunity(candidate, 'published'));
-        } else if (candidate.opportunityId && shouldCloseExistingOpportunity(decision)) {
-          const previous = listings.get(candidate.opportunityId);
-          if (previous) listings.set(previous.id, { ...previous, status: 'closed' });
         }
         return 'applied';
       },
@@ -216,7 +218,7 @@ function createTestStore() {
 async function runFeedCandidate(
   store: ReturnType<typeof createTestStore>,
   currentSource: AutomaticDiscoverySource = source,
-  options: { publicationEnabled?: boolean; candidateOverrides?: Partial<Candidate>; body?: string } = {},
+  options: { candidateOverrides?: Partial<Candidate>; body?: string } = {},
 ): Promise<DiscoveryDecision[]> {
   const responseBody = options.body ?? JSON.stringify({
     items: [{
@@ -266,7 +268,6 @@ async function runFeedCandidate(
       store.publisherStore(candidate),
       {
         now: fixedNow,
-        publicationEnabled: options.publicationEnabled ?? true,
       },
     );
     decisions.push(decision);
@@ -310,7 +311,7 @@ function startTestServer(store = createTestStore()): { server: ReturnType<typeof
   return { server, url };
 }
 
-test('isolated discovery publishes automatically and the production public route exposes only active published listings', async (context) => {
+test('discovery holds candidates, preserves linked listings, and hides expired listings', async (context) => {
   const store = createTestStore();
   const { server, url } = startTestServer(store);
   context.after(() => server.close());
@@ -330,19 +331,30 @@ test('isolated discovery publishes automatically and the production public route
     (error) => { throw error; },
   );
   assert.equal(await scheduler.runOnce(), true);
-  assert.equal(decisions[0]?.outcome, 'publish');
+  assert.equal(decisions[0]?.outcome, 'hold');
+  assert.ok(decisions[0]?.reasonCodes.includes('ADMIN_REVIEW_REQUIRED'));
   assert.equal(store.candidates.size, 1);
-  assert.equal(store.candidates.values().next().value?.status, 'auto_published');
+  assert.equal(store.candidates.values().next().value?.status, 'pending_review');
   assert.deepEqual(
     store.candidateStatusHistory.get('00000000-0000-4000-8000-000000000201'),
-    ['pending_review', 'auto_published'],
+    ['pending_review', 'pending_review'],
   );
-  assert.equal(store.listings.size, 1);
+  assert.equal(store.listings.size, 0);
 
-  const [duplicateDecision] = await runFeedCandidate(store);
-  assert.equal(duplicateDecision?.outcome, 'reject');
-  assert.ok(duplicateDecision?.reasonCodes.includes('DUPLICATE_CHECK'));
-  assert.equal(store.listings.size, 1);
+  const duplicateCandidate = makeCandidate({
+    id: '00000000-0000-4000-8000-000000000202',
+    externalIdentifier: 'duplicate-opportunity',
+  });
+  store.recordCandidate(duplicateCandidate);
+  const duplicateDecision = await processAutomaticOpportunity(
+    duplicateCandidate,
+    source,
+    store.publisherStore(duplicateCandidate),
+    { now: fixedNow, duplicate: 'exact' },
+  );
+  assert.equal(duplicateDecision.outcome, 'reject');
+  assert.ok(duplicateDecision.reasonCodes.includes('DUPLICATE_CHECK'));
+  assert.equal(store.listings.size, 0);
 
   const [heldDecision] = await runFeedCandidate(store, source, {
     candidateOverrides: {
@@ -380,9 +392,9 @@ test('isolated discovery publishes automatically and the production public route
     },
   });
   assert.equal(rejectedDecision?.outcome, 'reject');
-  assert.ok(rejectedDecision?.reasonCodes.includes('SOURCE_PERMISSION'));
+  assert.ok(rejectedDecision?.reasonCodes.includes('SOURCE_PERMISSION_UNAPPROVED'));
   assert.equal(store.candidates.get('00000000-0000-4000-8000-000000000252')?.status, 'rejected');
-  assert.ok(store.candidates.get('00000000-0000-4000-8000-000000000252')?.decision.reasonCodes.includes('SOURCE_PERMISSION'));
+  assert.ok(store.candidates.get('00000000-0000-4000-8000-000000000252')?.decision.reasonCodes.includes('SOURCE_PERMISSION_UNAPPROVED'));
 
   const expired = makeCandidate({
     id: '00000000-0000-4000-8000-000000000261',
@@ -400,10 +412,10 @@ test('isolated discovery publishes automatically and the production public route
     expired,
     source,
     store.publisherStore(expired),
-    { now: fixedNow, publicationEnabled: true },
+    { now: fixedNow },
   );
   assert.equal(expiredDecision.outcome, 'reject');
-  assert.equal(store.listings.get(expired.opportunityId!)?.status, 'closed');
+  assert.equal(store.listings.get(expired.opportunityId!)?.status, 'published');
 
   const withdrawn = makeCandidate({
     id: '00000000-0000-4000-8000-000000000262',
@@ -415,25 +427,25 @@ test('isolated discovery publishes automatically and the production public route
     withdrawn,
     source,
     store.publisherStore(withdrawn),
-    { now: fixedNow, publicationEnabled: true },
+    { now: fixedNow },
   );
   assert.equal(withdrawalDecision.outcome, 'reject');
-  assert.equal(store.listings.get(withdrawn.opportunityId!)?.status, 'closed');
+  assert.equal(store.listings.get(withdrawn.opportunityId!)?.status, 'published');
 
   const response = await fetch(`${await url}/api/opportunities`);
   assert.equal(response.status, 200);
   const payload = await response.json() as { items: Opportunity[]; total: number };
   assert.equal(payload.total, 1);
+  assert.deepEqual(payload.items.map((item) => item.id), [withdrawn.opportunityId]);
   assert.equal(payload.items[0]?.status, 'published');
-  assert.equal(payload.items[0]?.id, '00000000-0000-4000-8000-000000000201');
 
 });
 
-test('feature gate holds new candidates, and uncertain revalidation preserves published listings', async () => {
+test('automatic discovery requires administrator approval and uncertain revalidation preserves published listings', async () => {
   const store = createTestStore();
-  const [disabled] = await runFeedCandidate(store, source, { publicationEnabled: false });
-  assert.equal(disabled?.outcome, 'hold');
-  assert.ok(disabled?.reasonCodes.includes('AUTOMATIC_PUBLISHING_DISABLED'));
+  const [pending] = await runFeedCandidate(store);
+  assert.equal(pending?.outcome, 'hold');
+  assert.ok(pending?.reasonCodes.includes('ADMIN_REVIEW_REQUIRED'));
   assert.equal(store.listings.size, 0);
 
   const existing = makeCandidate({
@@ -452,7 +464,7 @@ test('feature gate holds new candidates, and uncertain revalidation preserves pu
     changedCandidate,
     source,
     store.publisherStore(changedCandidate),
-    { now: fixedNow, publicationEnabled: true },
+    { now: fixedNow },
   );
   assert.equal(held.outcome, 'hold');
   assert.equal(store.listings.get(existing.opportunityId!)?.status, 'published');
@@ -478,7 +490,7 @@ test('source jobs are isolated, failure recording errors do not skip later sourc
     async (sourceName) => { failures.push(sourceName); },
   );
   assert.deepEqual(failures, ['source-a']);
-  assert.deepEqual(completed, ['publish']);
+  assert.deepEqual(completed, ['hold']);
   assert.equal(store.listings.get(existing.opportunityId!)?.status, 'published');
 
   const emptyFeed = await runFeedCandidate(store, source, {

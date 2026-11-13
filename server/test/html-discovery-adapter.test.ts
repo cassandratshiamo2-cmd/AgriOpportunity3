@@ -13,6 +13,10 @@ import {
   getHtmlDiscoverySource,
   isAllowlistedAdvertUrl,
 } from '../src/services/html-discovery-sources.js';
+import type {
+  AssistedDiscoveryNetwork,
+  SafePageResponse,
+} from '../src/services/assisted-opportunity-discovery.js';
 import { isExpiredIsoDate } from '../src/services/discovery-validation.js';
 
 const source = getHtmlDiscoverySource(
@@ -59,6 +63,43 @@ test('document parsing preserves separate source, advert, and application URLs',
   assert.equal(candidate.category, 'Job');
   assert.equal(candidate.location, 'Pretoria');
   assert.ok(candidate.requirements.includes('Diploma in agriculture'));
+});
+
+test('NAMC job advert fields are extracted without copying the full PDF text', () => {
+  const link = {
+    url: 'https://www.namc.co.za/wp-content/uploads/2026/11/3.-Economist-Smallholder-Market-Access-Research-Advert-2026.pdf',
+    label: 'Advert',
+    context: 'Type of Position: Permanent Closing Date: 13 November 2026 Applications must be submitted online, click button to Apply Now',
+    applicationUrl: 'https://namc.simplify.hr/Vacancy/209947',
+  };
+  const candidate = parseAdvertText(
+    source,
+    link,
+    `Job Title: Economist: Smallholder Market Access Research
+Type of Position Permanent
+Based: Pretoria
+Reference No: NAMC/2026/EC/020
+QUALIFICATION AND EXPERIENCE:
+• A four-year bachelor's degree in Agricultural Economics.
+• A master's degree in Agricultural Economics will be an added advantage.
+KNOWLEDGE AND SKILLS
+• Working knowledge of Microsoft Office applications.
+2
+COMPETENCIES`,
+  );
+
+  assert.equal(candidate.title, 'Economist: Smallholder Market Access Research');
+  assert.equal(candidate.category, 'Job');
+  assert.equal(candidate.organisation, 'National Agricultural Marketing Council');
+  assert.equal(candidate.location, 'Pretoria');
+  assert.equal(candidate.closingDate, '2026-11-13');
+  assert.equal(candidate.officialApplicationUrl, link.applicationUrl);
+  assert.match(candidate.applicationInstructions ?? '', /submitted online/i);
+  assert.ok(candidate.educationRequirements.some((item) => /bachelor/i.test(item)));
+  assert.ok(candidate.skillsRequirements.some((item) => /Microsoft Office/i.test(item)));
+  assert.ok(candidate.skillsRequirements.every((item) => !/\s2$/.test(item)));
+  assert.match(candidate.description ?? '', /NAMC\/2026\/EC\/020/);
+  assert.doesNotMatch(candidate.description ?? '', /Microsoft Office applications/);
 });
 
 test('an unrelated page-wide application portal is not assigned to a listing', () => {
@@ -244,4 +285,54 @@ test('robots.txt exclusions stop page requests', async () => {
       error.code === 'ROBOTS_DENIED',
   );
   assert.equal(requests.length, 1);
+});
+
+test('scheduled HTML requests pin DNS and reject mixed public/private answers', async () => {
+  const requests: Array<{ url: string; address: string }> = [];
+  const publicAddress = { address: '93.184.216.34', family: 4 };
+  const safeResponse = (statusCode: number, body = ''): SafePageResponse => ({
+    statusCode,
+    headers: {
+      'content-type': statusCode === 200 ? 'text/html' : 'text/plain',
+    },
+    body: Buffer.from(body),
+  });
+  const network: AssistedDiscoveryNetwork = {
+    resolve: async () => [publicAddress],
+    request: async (url, address) => {
+      requests.push({ url: url.toString(), address });
+      return url.pathname === '/robots.txt'
+        ? safeResponse(404)
+        : safeResponse(200, '<main>No current adverts.</main>');
+    },
+    pause: async () => undefined,
+  };
+  const result = await discoverHtmlSource(
+    source,
+    fetch,
+    async () => undefined,
+    network,
+  );
+
+  assert.equal(result.candidates.length, 0);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(({ address }) => address === publicAddress.address));
+
+  let unsafeRequests = 0;
+  await assert.rejects(
+    discoverHtmlSource(source, fetch, async () => undefined, {
+      resolve: async () => [
+        publicAddress,
+        { address: '127.0.0.1', family: 4 },
+      ],
+      request: async () => {
+        unsafeRequests += 1;
+        return safeResponse(200);
+      },
+    }),
+    (error: unknown) =>
+      error instanceof DiscoveryAdapterError &&
+      error.code === 'SOURCE_UNSAFE_DESTINATION',
+  );
+  assert.equal(unsafeRequests, 0);
 });

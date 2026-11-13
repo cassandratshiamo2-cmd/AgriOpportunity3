@@ -14,6 +14,18 @@ export function newMatchNotificationDedupeKey(opportunityId: string): string {
   return `new-match:${opportunityId}`;
 }
 
+export function shouldSendMatchNotification(
+  profile: typeof profiles.$inferSelect,
+  opportunity: typeof opportunities.$inferSelect,
+): boolean {
+  return profile.matchNotificationsEnabled &&
+    buildOpportunityMatch(opportunity, profile).matchScore > 0;
+}
+
+export function shouldSendDeadlineReminder(enabled: boolean | null): boolean {
+  return enabled !== false;
+}
+
 export async function recordNewOpportunityNotifications(
   opportunity: typeof opportunities.$inferSelect,
 ): Promise<void> {
@@ -25,7 +37,7 @@ export async function recordNewOpportunityNotifications(
     .from(profiles)
     .innerJoin(users, eq(users.id, profiles.userId));
   const matchingUsers = candidates.filter(({ profile }) =>
-    buildOpportunityMatch(opportunity, profile).matchScore > 0,
+    shouldSendMatchNotification(profile, opportunity),
   );
   if (matchingUsers.length === 0) return;
 
@@ -49,13 +61,18 @@ export async function syncClosingReminderNotifications(): Promise<void> {
       opportunityId: opportunities.id,
       title: opportunities.title,
       closingDate: opportunities.closingDate,
+      deadlineAlertsEnabled: profiles.deadlineAlertsEnabled,
     })
     .from(savedOpportunities)
     .innerJoin(opportunities, eq(savedOpportunities.opportunityId, opportunities.id))
+    .leftJoin(profiles, eq(profiles.userId, savedOpportunities.userId))
     .where(and(
       eq(opportunities.status, 'published'),
       gte(opportunities.closingDate, sql`CURRENT_DATE`),
       lte(opportunities.closingDate, sql`CURRENT_DATE + INTERVAL '7 days'`),
+    ))
+    .then((rows) => rows.filter((item) =>
+      shouldSendDeadlineReminder(item.deadlineAlertsEnabled),
     ));
 
   if (saved.length === 0) return;

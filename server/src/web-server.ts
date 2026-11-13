@@ -4,6 +4,7 @@ import { createServer } from 'node:https';
 import app from './app.js';
 import { env } from './config/env.js';
 import { closeDatabasePool } from './db/client.js';
+import { assertProfileSchemaCompatibility } from './services/profile-schema-compatibility.js';
 
 const localHttps = env.web.localHttps;
 if (!localHttps) {
@@ -11,6 +12,7 @@ if (!localHttps) {
     'The HTTPS API requires WEB_HTTPS_PORT, WEB_HTTPS_CERT_FILE, WEB_HTTPS_KEY_FILE, and WEB_ORIGIN.',
   );
 }
+const httpsPort = localHttps.port;
 
 const server = createServer(
   {
@@ -20,10 +22,18 @@ const server = createServer(
   app,
 );
 
-server.listen(localHttps.port, () => {
-  console.log(
-    `AgriOpportunity browser API listening on HTTPS port ${localHttps.port}.`,
-  );
+async function startServer(): Promise<void> {
+  await assertProfileSchemaCompatibility();
+  server.listen(httpsPort, () => {
+    console.log(
+      `AgriOpportunity browser API listening on HTTPS port ${httpsPort}.`,
+    );
+  });
+}
+
+void startServer().catch((error: unknown) => {
+  console.error('AgriOpportunity browser API startup failed.', error);
+  process.exit(1);
 });
 
 function shutdown(signal: NodeJS.Signals): void {

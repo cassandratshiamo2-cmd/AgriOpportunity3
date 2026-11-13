@@ -24,6 +24,14 @@ export type Opportunity = {
   isSample?: boolean;
 };
 
+export function MatchEligibilityDisclaimer() {
+  return (
+    <Text style={styles.matchDisclaimer}>
+      A profile match is not an eligibility decision. Review the listing requirements before applying.
+    </Text>
+  );
+}
+
 export function OpportunityCard({ opportunity }: { opportunity: Opportunity }) {
   const router = useRouter();
   return (
@@ -84,6 +92,12 @@ const styles = StyleSheet.create({
     marginTop: 5,
     color: AgriColors.muted,
     fontSize: 11,
+  },
+  matchDisclaimer: {
+    marginTop: 4,
+    color: AgriColors.muted,
+    fontSize: 10,
+    lineHeight: 14,
   },
   pressed: {
     opacity: 0.8,

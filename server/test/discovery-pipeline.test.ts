@@ -10,6 +10,7 @@ import {
 } from '../src/services/html-opportunity-discovery-adapter.js';
 import { getHtmlDiscoverySource } from '../src/services/html-discovery-sources.js';
 import { getAutomaticPublicationErrors } from '../src/services/discovery-publishing.js';
+import { serializeDiscoveryPermissionNotes } from '../src/services/discovery-permission.js';
 
 const source = getHtmlDiscoverySource(
   'https://www.namc.co.za/careers/advertised-vacancies/',
@@ -64,7 +65,18 @@ const approvedSource = {
   baseUrl: source.pageUrl,
   sourceType: 'html',
   enabled: true,
+  paused: false,
   accessApproved: true,
+  termsUrl: 'https://www.namc.co.za/reuse-terms',
+  permissionExpiresAt: null,
+  permissionScope: ['access', 'extraction', 'storage', 'republication', 'attribution', 'polling'],
+  accessNotes: serializeDiscoveryPermissionNotes({
+    basis: 'written_permission',
+    validFrom: '2026-11-08T00:00:00.000Z',
+    reviewedBy: 'Test reviewer',
+    reviewedAt: '2026-11-08T00:00:00.000Z',
+    permittedContent: ['Internship'],
+  }),
 } as const;
 
 test('mocked source response parses one canonical advert and keeps failures review-only', async () => {

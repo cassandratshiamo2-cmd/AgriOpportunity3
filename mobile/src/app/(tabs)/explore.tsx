@@ -14,7 +14,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { apiRequest, authenticatedApiRequest } from '@/services/api';
-import type { Opportunity } from '@/components/opportunity-card';
+import {
+  MatchEligibilityDisclaimer,
+  type Opportunity,
+} from '@/components/opportunity-card';
 import {
   filterReferenceOpportunities,
   referenceOpportunities,
@@ -833,11 +836,14 @@ function ExploreOpportunityCard({
       </Pressable>
 
       {opportunity.matchScore !== undefined ? (
-        <Text style={styles.matchReason}>
-          {opportunity.matchReasons?.length
-            ? opportunity.matchReasons.join(' ')
-            : 'No profile criteria matched this opportunity.'}
-        </Text>
+        <>
+          <Text style={styles.matchReason}>
+            {opportunity.matchReasons?.length
+              ? opportunity.matchReasons.join(' ')
+              : 'No profile criteria matched this opportunity.'}
+          </Text>
+          <MatchEligibilityDisclaimer />
+        </>
       ) : null}
       {opportunity.isSample && !opportunity.matchReasons?.length ? (
         <Text style={styles.matchReason}>Sample/reference listing; not a verified vacancy.</Text>

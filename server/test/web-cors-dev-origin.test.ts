@@ -13,7 +13,7 @@ process.env.ACCESS_TOKEN_ISSUER = 'https://cors-test.example.invalid';
 process.env.ACCESS_TOKEN_AUDIENCE = 'agri-opportunity-cors-test';
 process.env.ACCESS_TOKEN_TTL = '15m';
 process.env.WEB_ORIGIN = 'http://localhost:8081';
-process.env.WEB_ADDITIONAL_ORIGINS = '';
+process.env.WEB_ADDITIONAL_ORIGINS = 'http://127.0.0.1:8081';
 process.env.WEB_COOKIE_SAME_SITE = 'lax';
 
 const { webCors } = await import('../src/middleware/web-cors.js');
@@ -49,44 +49,49 @@ async function startCorsServer(context: test.TestContext): Promise<string> {
 
 test('Expo web port 8081 can call the local API with credentialed CORS', async (context) => {
   const baseUrl = await startCorsServer(context);
-  for (const path of [
-    '/api/opportunities/recommended',
-    '/api/saved-opportunities',
-    '/api/opportunities?page=1&pageSize=4&sort=closingDate',
-    '/api/profile',
-  ]) {
-    const preflight = await fetch(`${baseUrl}${path}`, {
-      method: 'OPTIONS',
-      headers: {
-        origin: 'http://localhost:8081',
-        'access-control-request-method': 'GET',
-        'access-control-request-headers': 'x-agri-csrf',
-      },
-    });
+  for (const origin of ['http://localhost:8081', 'http://127.0.0.1:8081']) {
+    for (const path of [
+      '/api/opportunities/recommended',
+      '/api/saved-opportunities',
+      '/api/opportunities?page=1&pageSize=4&sort=closingDate',
+      '/api/profile',
+    ]) {
+      const preflight = await fetch(`${baseUrl}${path}`, {
+        method: 'OPTIONS',
+        headers: {
+          origin,
+          'access-control-request-method': 'GET',
+          'access-control-request-headers': 'x-agri-csrf',
+        },
+      });
 
-    assert.equal(preflight.status, 204, path);
-    assert.equal(
-      preflight.headers.get('access-control-allow-origin'),
-      'http://localhost:8081',
-      path,
-    );
-    assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true', path);
+      assert.equal(preflight.status, 204, `${origin} ${path}`);
+      assert.equal(
+        preflight.headers.get('access-control-allow-origin'),
+        origin,
+        `${origin} ${path}`,
+      );
+      assert.equal(
+        preflight.headers.get('access-control-allow-credentials'),
+        'true',
+        `${origin} ${path}`,
+      );
+    }
   }
 
-  const response = await fetch(`${baseUrl}/api/opportunities`, {
-    headers: {
-      origin: 'http://localhost:8081',
-      'x-agri-csrf': '1',
-    },
-  });
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    items: [{
-      id: 'fixture-opportunity',
-      title: 'Fixture opportunity',
-      category: 'Bursary',
-    }],
-  });
+  for (const origin of ['http://localhost:8081', 'http://127.0.0.1:8081']) {
+    const response = await fetch(`${baseUrl}/api/opportunities`, {
+      headers: { origin, 'x-agri-csrf': '1' },
+    });
+    assert.equal(response.status, 200, origin);
+    assert.deepEqual(await response.json(), {
+      items: [{
+        id: 'fixture-opportunity',
+        title: 'Fixture opportunity',
+        category: 'Bursary',
+      }],
+    });
+  }
 });
 
 test('local Expo CORS rejects port 8082, arbitrary ports, and remote origins', async (context) => {

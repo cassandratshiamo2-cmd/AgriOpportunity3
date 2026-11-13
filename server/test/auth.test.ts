@@ -6,7 +6,12 @@ import { resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import express from 'express';
 
-import type { AuthRepository, AuthUser } from '../src/routes/auth.js';
+import type {
+  AdminRegistrationAuditEvent,
+  AuthRepository,
+  AuthRouterOptions,
+  AuthUser,
+} from '../src/routes/auth.js';
 import type { SafeUser } from '../src/services/auth-service.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 
@@ -26,6 +31,7 @@ process.env.WEB_COOKIE_SAME_SITE = 'lax';
 process.env.DATABASE_URL = 'postgresql://test:test@127.0.0.1:1/test';
 
 const { createAuthRouter } = await import('../src/routes/auth.js');
+const { env, readPublicAdminRegistration } = await import('../src/config/env.js');
 const { webCors } = await import('../src/middleware/web-cors.js');
 const {
   hashPassword,
@@ -48,18 +54,22 @@ interface TestHarness {
     errorName: string;
     errorCode?: string;
   }>;
+  adminRegistrationAudits: AdminRegistrationAuditEvent[];
   findByIdCalls: () => number;
 }
 
 async function createHarness(
   context: TestContext,
   tokenCreator?: (user: SafeUser) => Promise<string>,
+  authOptions: AuthRouterOptions = {},
+  tokenRevocationCheck?: (tokenId: string) => Promise<boolean>,
 ): Promise<TestHarness> {
   const storedUsers = new Map<string, AuthUser>();
   const storedProfiles = new Map<string, { fullName: string; privacyConsentAt: Date; privacyNoticeVersion: string }>();
   const storedSessions = new Map<string, { userId: string; expiresAt: Date; revokedAt?: Date }>();
   const revokedTokens = new Set<string>();
   const loginDiagnostics: TestHarness['loginDiagnostics'] = [];
+  const adminRegistrationAudits: AdminRegistrationAuditEvent[] = [];
   let findByIdCallCount = 0;
 
   const repository: AuthRepository = {
@@ -71,7 +81,7 @@ async function createHarness(
       const user: AuthUser = {
         id: testUserId,
         email,
-        role: 'user',
+        role: profile.role ?? 'user',
         createdAt: new Date('2026-01-01T00:00:00.000Z'),
         passwordHash,
       };
@@ -108,6 +118,7 @@ async function createHarness(
       };
     },
     async isTokenRevoked(tokenId) {
+      if (tokenRevocationCheck) return tokenRevocationCheck(tokenId);
       return revokedTokens.has(tokenId);
     },
     async revokeToken(tokenId) {
@@ -139,7 +150,13 @@ async function createHarness(
     '/api/auth',
     createAuthRouter(repository, (diagnostic) => {
       loginDiagnostics.push(diagnostic);
-    }, tokenCreator),
+    }, tokenCreator, {
+      ...authOptions,
+      adminRegistrationAuditLogger: (event) => {
+        adminRegistrationAudits.push(event);
+        authOptions.adminRegistrationAuditLogger?.(event);
+      },
+    }),
   );
   app.use(errorHandler);
 
@@ -165,6 +182,7 @@ async function createHarness(
     storedProfiles,
     storedSessions,
     loginDiagnostics,
+    adminRegistrationAudits,
     findByIdCalls: () => findByIdCallCount,
   };
 }
@@ -229,6 +247,209 @@ test('registration succeeds with normalized email and a stored password hash', a
   assert.ok(harness.storedSessions.has(hashRefreshToken(body.refreshToken)));
 });
 
+test('public administrator registration endpoints remain unavailable by default', async (context) => {
+  const harness = await createHarness(context);
+  const status = await fetch(`${harness.baseUrl}/api/auth/admin-registration-status`);
+  assert.deepEqual(await status.json(), { enabled: false });
+  assert.equal(status.headers.get('cache-control'), 'no-store');
+
+  const mobileRegistration = await postJson(harness.baseUrl, '/api/auth/admin/register', {
+    fullName: 'New Administrator',
+    email: ' New.Admin@Example.com ',
+    password: validPassword,
+    privacyConsent: true,
+  });
+  const webRegistration = await postWebJson(harness.baseUrl, '/api/auth/web/admin/register', {
+    fullName: 'Web Administrator',
+    email: 'web.admin@example.com',
+    password: validPassword,
+    privacyConsent: true,
+  });
+  assert.equal(mobileRegistration.status, 404);
+  assert.equal(webRegistration.status, 404);
+  assert.equal(harness.storedUsers.size, 0);
+  assert.deepEqual(
+    harness.adminRegistrationAudits.map(({ outcome }) => outcome),
+    ['disabled', 'disabled'],
+  );
+});
+
+test('public administrator registration creates an admin with a usable mobile session', async (context) => {
+  const harness = await createHarness(context, undefined, {
+    allowPublicAdminRegistration: true,
+  });
+  const status = await fetch(`${harness.baseUrl}/api/auth/admin-registration-status`);
+  assert.deepEqual(await status.json(), { enabled: true });
+
+  const registration = await postJson(harness.baseUrl, '/api/auth/admin/register', {
+    fullName: 'Mentor Test Administrator',
+    email: ' Mentor.Admin@Example.com ',
+    password: validPassword,
+    privacyConsent: true,
+  });
+  const registrationBody = await registration.json();
+  assert.equal(registration.status, 201);
+  assert.equal(registrationBody.user.email, 'mentor.admin@example.com');
+  assert.equal(registrationBody.user.role, 'admin');
+  assert.equal(typeof registrationBody.accessToken, 'string');
+  assert.equal(typeof registrationBody.refreshToken, 'string');
+  assert.equal(harness.storedProfiles.get('mentor.admin@example.com')?.fullName, 'Mentor Test Administrator');
+  assert.equal(
+    harness.adminRegistrationAudits[0]?.outcome,
+    'created',
+  );
+  assert.equal(harness.adminRegistrationAudits[0]?.userId, registrationBody.user.id);
+
+  const login = await postJson(harness.baseUrl, '/api/auth/login', {
+    email: 'mentor.admin@example.com',
+    password: validPassword,
+  });
+  const loginBody = await login.json();
+  assert.equal(login.status, 200);
+  assert.equal(loginBody.user.role, 'admin');
+
+  const currentUser = await fetch(`${harness.baseUrl}/api/auth/me`, {
+    headers: { authorization: `Bearer ${loginBody.accessToken}` },
+  });
+  assert.equal(currentUser.status, 200);
+  assert.equal((await currentUser.json()).user.role, 'admin');
+});
+
+test('enabling public administrator registration does not change user registration roles', async (context) => {
+  const harness = await createHarness(context, undefined, {
+    allowPublicAdminRegistration: true,
+  });
+  const registration = await postJson(harness.baseUrl, '/api/auth/register', {
+    fullName: 'Regular User',
+    email: 'regular.user@example.com',
+    password: validPassword,
+    privacyConsent: true,
+  });
+
+  assert.equal(registration.status, 201);
+  assert.equal((await registration.json()).user.role, 'user');
+});
+
+test('public administrator registration supports the protected web session flow', async (context) => {
+  const harness = await createHarness(context, undefined, {
+    allowPublicAdminRegistration: true,
+  });
+  const registration = await postWebJson(
+    harness.baseUrl,
+    '/api/auth/web/admin/register',
+    {
+      fullName: 'Web Mentor Administrator',
+      email: 'web.mentor.admin@example.com',
+      password: validPassword,
+      privacyConsent: true,
+    },
+  );
+  const body = await registration.json();
+  assert.equal(registration.status, 201);
+  assert.equal(body.user.role, 'admin');
+  assert.doesNotMatch(registration.headers.get('set-cookie') ?? '', /AccessToken|Bearer/);
+
+  const login = await postWebJson(
+    harness.baseUrl,
+    '/api/auth/web/login',
+    {
+      email: 'web.mentor.admin@example.com',
+      password: validPassword,
+    },
+  );
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.role, 'admin');
+});
+
+test('administrator registration rejects role manipulation and invalid passwords', async (context) => {
+  const harness = await createHarness(context, undefined, {
+    allowPublicAdminRegistration: true,
+  });
+  const roleManipulation = await postJson(harness.baseUrl, '/api/auth/admin/register', {
+    fullName: 'Role Injection Attempt',
+    email: 'admin-role-injection@example.com',
+    password: validPassword,
+    privacyConsent: true,
+    role: 'user',
+  });
+  assert.equal(roleManipulation.status, 400);
+
+  const invalidPassword = await postJson(harness.baseUrl, '/api/auth/admin/register', {
+    fullName: 'Invalid Password',
+    email: 'short-password-admin@example.com',
+    password: 'short',
+    privacyConsent: true,
+  });
+  assert.equal(invalidPassword.status, 400);
+  assert.equal(harness.storedUsers.size, 0);
+  assert.deepEqual(
+    harness.adminRegistrationAudits.map(({ outcome }) => outcome),
+    ['invalid_input', 'invalid_input'],
+  );
+});
+
+test('administrator registration preserves duplicate-email protection and audit logging', async (context) => {
+  const harness = await createHarness(context, undefined, {
+    allowPublicAdminRegistration: true,
+  });
+  const existingHash = await hashPassword(validPassword);
+  await harness.repository.createUser('existing.user@example.com', existingHash, {
+    fullName: 'Existing User',
+    privacyConsentAt: new Date(),
+    privacyNoticeVersion: 'agrio-privacy-v1',
+  });
+
+  const duplicate = await postJson(harness.baseUrl, '/api/auth/admin/register', {
+    fullName: 'Attempted Admin',
+    email: 'EXISTING.USER@example.com',
+    password: validPassword,
+    privacyConsent: true,
+  });
+  assert.equal(duplicate.status, 409);
+  assert.equal(harness.storedUsers.get('existing.user@example.com')?.role, 'user');
+  assert.equal(harness.adminRegistrationAudits[0]?.outcome, 'duplicate_email');
+});
+
+test('administrator registration attempts are rate limited and audited', async (context) => {
+  const harness = await createHarness(context, undefined, {
+    allowPublicAdminRegistration: true,
+  });
+  const invalidBody = {
+    fullName: '',
+    email: 'invalid',
+    password: 'short',
+    privacyConsent: true,
+  };
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const response = await postJson(
+      harness.baseUrl,
+      '/api/auth/admin/register',
+      invalidBody,
+    );
+    assert.equal(response.status, 400);
+  }
+
+  const limited = await postJson(
+    harness.baseUrl,
+    '/api/auth/admin/register',
+    invalidBody,
+  );
+  assert.equal(limited.status, 429);
+  assert.equal(
+    harness.adminRegistrationAudits.filter(({ outcome }) => outcome === 'rate_limited').length,
+    1,
+  );
+});
+
+test('public administrator registration configuration defaults off and accepts only explicit booleans', () => {
+  assert.equal(env.publicAdminRegistrationEnabled, false);
+  assert.equal(readPublicAdminRegistration(undefined), false);
+  assert.equal(readPublicAdminRegistration(''), false);
+  assert.equal(readPublicAdminRegistration('false'), false);
+  assert.equal(readPublicAdminRegistration('true'), true);
+  assert.throws(() => readPublicAdminRegistration('enabled'), /must be true or false/);
+});
+
 test('registration returns the existing duplicate-email response', async (context) => {
   const harness = await createHarness(context);
   const existingHash = await hashPassword(validPassword);
@@ -269,6 +490,7 @@ test('login succeeds with a valid password and returns safe user information', a
 
   assert.equal(response.status, 200);
   assert.equal(body.user.email, 'login@example.com');
+  assert.equal(body.user.role, 'user');
   assert.equal(typeof body.accessToken, 'string');
   assert.equal(typeof body.refreshToken, 'string');
   assert.equal('passwordHash' in body.user, false);
@@ -278,6 +500,60 @@ test('login succeeds with a valid password and returns safe user information', a
   });
   assert.equal(currentUser.status, 200);
   assert.equal((await currentUser.json()).user.email, 'login@example.com');
+});
+
+test('login and GET /me return the account role stored by the backend', async (context) => {
+  const harness = await createHarness(context);
+  const passwordHash = await hashPassword(validPassword);
+  await harness.repository.createUser('administrator@example.com', passwordHash, {
+    fullName: 'Administrator Account',
+    privacyConsentAt: new Date(),
+    privacyNoticeVersion: 'agrio-privacy-v1',
+  });
+  const account = harness.storedUsers.get('administrator@example.com');
+  assert.ok(account);
+  harness.storedUsers.set('administrator@example.com', { ...account, role: 'admin' });
+
+  const login = await postJson(harness.baseUrl, '/api/auth/login', {
+    email: 'administrator@example.com',
+    password: validPassword,
+  });
+  const session = await login.json();
+  assert.equal(login.status, 200);
+  assert.equal(session.user.role, 'admin');
+
+  const currentUser = await fetch(`${harness.baseUrl}/api/auth/me`, {
+    headers: { authorization: `Bearer ${session.accessToken}` },
+  });
+  assert.equal(currentUser.status, 200);
+  assert.equal((await currentUser.json()).user.role, 'admin');
+});
+
+test('login and registration reject client-supplied account roles', async (context) => {
+  const harness = await createHarness(context);
+  const passwordHash = await hashPassword(validPassword);
+  await harness.repository.createUser('role-check@example.com', passwordHash, {
+    fullName: 'Role Check User',
+    privacyConsentAt: new Date(),
+    privacyNoticeVersion: 'agrio-privacy-v1',
+  });
+
+  const login = await postJson(harness.baseUrl, '/api/auth/login', {
+    email: 'role-check@example.com',
+    password: validPassword,
+    role: 'admin',
+  });
+  assert.equal(login.status, 400);
+
+  const registration = await postJson(harness.baseUrl, '/api/auth/register', {
+    fullName: 'Role Injection Attempt',
+    email: 'role-injection@example.com',
+    password: validPassword,
+    privacyConsent: true,
+    role: 'admin',
+  });
+  assert.equal(registration.status, 400);
+  assert.equal(harness.storedUsers.has('role-injection@example.com'), false);
 });
 
 test('mobile refresh rotates a session and rejects reuse of the old refresh token', async (context) => {
@@ -381,6 +657,42 @@ test('login database failures log only safe diagnostic fields', async (context) 
   assert.equal(JSON.stringify(diagnostic).includes('sensitive database detail'), false);
 });
 
+test('web login database failures include a correlated safe stage diagnostic', async (context) => {
+  const harness = await createHarness(context);
+  harness.repository.findUserByEmail = async () => {
+    throw new Error('sensitive lookup detail');
+  };
+  const loggedErrors: unknown[][] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => loggedErrors.push(args);
+
+  try {
+    const response = await postWebJson(harness.baseUrl, '/api/auth/web/login', {
+      email: 'login@example.com',
+      password: validPassword,
+    });
+    const errorBody = await response.json();
+
+    assert.equal(response.status, 500);
+    assert.equal(response.headers.get('x-request-id'), errorBody.diagnostic.requestId);
+    const [diagnostic] = harness.loginDiagnostics;
+    assert.equal(diagnostic.stage, 'web_database_lookup');
+    assert.equal(diagnostic.correlationId, response.headers.get('x-request-id'));
+    assert.equal(JSON.stringify(diagnostic).includes('sensitive lookup detail'), false);
+
+    const [message, loggedDiagnostic] = loggedErrors[0] ?? [];
+    assert.equal(message, 'Request failed.');
+    assert.equal(loggedDiagnostic.requestId, diagnostic.correlationId);
+    assert.equal(loggedDiagnostic.stage, 'web_database_lookup');
+    assert.equal(typeof loggedDiagnostic.stackTrace, 'string');
+    assert.equal(JSON.stringify(loggedDiagnostic).includes(validPassword), false);
+    assert.equal(JSON.stringify(loggedDiagnostic).includes('login@example.com'), false);
+    assert.equal(JSON.stringify(loggedDiagnostic).includes('sensitive lookup detail'), false);
+  } finally {
+    console.error = originalConsoleError;
+  }
+});
+
 test('login password-verification failures log only safe diagnostic fields', async (context) => {
   const harness = await createHarness(context);
   await harness.repository.createUser('login@example.com', 'invalid-password-hash', {
@@ -460,6 +772,39 @@ test('GET /me rejects an invalid token without looking up a user', async (contex
     error: 'Invalid or expired access token.',
   });
   assert.equal(harness.findByIdCalls(), 0);
+});
+
+test('GET /me fails closed when the token revocation check throws', async (context) => {
+  let revocationCalls = 0;
+  const harness = await createHarness(context, undefined, {}, async () => {
+    revocationCalls += 1;
+    throw Object.assign(new Error('Simulated database query failure.'), { code: '08006' });
+  });
+  const registration = await postJson(harness.baseUrl, '/api/auth/register', {
+    fullName: 'Revocation Failure User',
+    email: 'revocation-failure@example.com',
+    password: validPassword,
+    privacyConsent: true,
+  });
+  assert.equal(registration.status, 201);
+  const session = await registration.json();
+
+  const originalConsoleError = console.error;
+  console.error = () => undefined;
+  try {
+    const response = await fetch(`${harness.baseUrl}/api/auth/me`, {
+      headers: { authorization: `Bearer ${session.accessToken}` },
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 500);
+    assert.equal(body.error, 'An unexpected error occurred.');
+    assert.equal('user' in body, false);
+    assert.equal(revocationCalls, 1);
+    assert.equal(harness.findByIdCalls(), 0);
+  } finally {
+    console.error = originalConsoleError;
+  }
 });
 
 test('web registration sets an HttpOnly Secure session cookie without returning a token', async (context) => {

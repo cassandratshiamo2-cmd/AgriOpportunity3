@@ -16,61 +16,34 @@ import { useAuth } from '@/services/auth-context';
 import { authenticatedApiRequest } from '@/services/api';
 import {
   createProfileSetupSubmitHandler,
-  getProfileSetupInterests,
 } from '@/services/profile-setup-submission';
-
-const educationLevels = [
-  'Secondary school',
-  'Certificate',
-  'Diploma',
-  "Bachelor's degree",
-  'Honours degree',
-  'Postgraduate',
-  'Other',
-];
-
-const opportunityCategories = [
-  'Bursary',
-  'Internship',
-  'Learnership',
-  'Graduate placement',
-  'Programme',
-  'Job',
-];
-
-const skillOptions = [
-  'Crop production',
-  'Teamwork',
-  'Data capture',
-  'Farm operations',
-  'Communication',
-];
-
-const interestOptions = [
-  'Sustainable farming',
-  'Agribusiness',
-  'Food security',
-  'Technology',
-];
-
-const opportunityTypes = [
-  'All relevant opportunities',
-  'Bursary',
-  'Internship',
-  'Learnership',
-  'Graduate placement',
-  'Programme',
-  'Job',
-];
+import {
+  agriculturalInterestOptions,
+  educationLevelOptions,
+  opportunityCategoryOptions,
+  parseOptionalYear,
+  provinceOptions,
+  skillOptions,
+  splitProfileSelections,
+} from '@/services/profile-customization';
 
 type Profile = {
   fullName: string;
   educationLevel: string | null;
+  qualification: string | null;
   institution: string | null;
   fieldOfStudy: string | null;
+  studyStatus: string | null;
+  yearOfStudy: number | null;
+  expectedGraduationYear: number | null;
   interests: string[];
+  opportunityCategories: string[];
   skills: string[];
   location: string | null;
+  preferredProvinces: string[];
+  careerGoals: string | null;
+  deadlineAlertsEnabled: boolean;
+  matchNotificationsEnabled: boolean;
 };
 
 type ProfileResponse = { profile: Profile };
@@ -78,16 +51,22 @@ type ProfileResponse = { profile: Profile };
 export default function ProfileSetupScreen() {
   const { profileUpdated } = useAuth();
   const [educationLevel, setEducationLevel] = useState('');
+  const [qualification, setQualification] = useState('');
   const [institution, setInstitution] = useState('');
   const [fieldOfStudy, setFieldOfStudy] = useState('');
+  const [studyStatus, setStudyStatus] = useState('');
+  const [yearOfStudy, setYearOfStudy] = useState('');
+  const [expectedGraduationYear, setExpectedGraduationYear] = useState('');
   const [skills, setSkills] = useState<string[]>([]);
   const [customSkill, setCustomSkill] = useState('');
   const [interests, setInterests] = useState<string[]>([]);
   const [customInterest, setCustomInterest] = useState('');
-  const [selectedOpportunityTypes, setSelectedOpportunityTypes] = useState<string[]>([
-    opportunityTypes[0],
-  ]);
+  const [opportunityCategories, setOpportunityCategories] = useState<string[]>([]);
+  const [preferredProvinces, setPreferredProvinces] = useState<string[]>([]);
   const [location, setLocation] = useState('');
+  const [careerGoals, setCareerGoals] = useState('');
+  const [deadlineAlertsEnabled, setDeadlineAlertsEnabled] = useState(true);
+  const [matchNotificationsEnabled, setMatchNotificationsEnabled] = useState(true);
   const [openPicker, setOpenPicker] = useState<'education' | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -101,19 +80,26 @@ export default function ProfileSetupScreen() {
       .then(({ profile }) => {
         if (!active) return;
         setEducationLevel(profile.educationLevel ?? '');
+        setQualification(profile.qualification ?? '');
         setInstitution(profile.institution ?? '');
         setFieldOfStudy(profile.fieldOfStudy ?? '');
+        setStudyStatus(profile.studyStatus ?? '');
+        setYearOfStudy(profile.yearOfStudy?.toString() ?? '');
+        setExpectedGraduationYear(profile.expectedGraduationYear?.toString() ?? '');
         setSkills(profile.skills);
-        const selectedCategories = profile.interests.filter((interest) =>
-          opportunityCategories.includes(interest),
+        const selections = splitProfileSelections(
+          profile.interests,
+          profile.opportunityCategories,
+          profile.preferredProvinces,
+          profile.location,
         );
-        setSelectedOpportunityTypes(selectedCategories.length
-          ? selectedCategories
-          : [opportunityTypes[0]]);
-        setInterests(profile.interests.filter((interest) =>
-          !opportunityCategories.includes(interest),
-        ));
+        setInterests(selections.interests);
+        setOpportunityCategories(selections.opportunityCategories);
+        setPreferredProvinces(selections.preferredProvinces);
         setLocation(profile.location ?? '');
+        setCareerGoals(profile.careerGoals ?? '');
+        setDeadlineAlertsEnabled(profile.deadlineAlertsEnabled ?? true);
+        setMatchNotificationsEnabled(profile.matchNotificationsEnabled ?? true);
         setMessage(null);
       })
       .catch((error: unknown) => {
@@ -133,18 +119,6 @@ export default function ProfileSetupScreen() {
 
   function toggleValue(values: string[], value: string, update: (next: string[]) => void) {
     update(values.includes(value) ? values.filter((item) => item !== value) : [...values, value]);
-  }
-
-  function toggleOpportunityType(value: string) {
-    setSelectedOpportunityTypes((current) => {
-      if (value === opportunityTypes[0]) {
-        return current.includes(value) ? [] : [value];
-      }
-      const selected = current.filter((item) => item !== opportunityTypes[0]);
-      return selected.includes(value)
-        ? selected.filter((item) => item !== value)
-        : [...selected, value];
-    });
   }
 
   function addCustomValue(
@@ -181,13 +155,28 @@ export default function ProfileSetupScreen() {
   );
 
   function findMatches() {
+    const parsedStudyYear = parseOptionalYear(yearOfStudy, 1, 20);
+    const parsedGraduationYear = parseOptionalYear(expectedGraduationYear, 1900, 2200);
+    if (!parsedStudyYear.valid || !parsedGraduationYear.valid) {
+      setMessage('Enter a valid study year (1–20) and expected graduation year.');
+      return;
+    }
     void submitProfile({
       educationLevel,
+      qualification,
       institution,
       fieldOfStudy,
+      studyStatus,
+      yearOfStudy: parsedStudyYear.value,
+      expectedGraduationYear: parsedGraduationYear.value,
       skills,
-      interests: getProfileSetupInterests(interests, selectedOpportunityTypes),
-      location,
+      interests,
+      opportunityCategories,
+      preferredProvinces,
+      location: location.trim() || preferredProvinces[0] || '',
+      careerGoals,
+      deadlineAlertsEnabled,
+      matchNotificationsEnabled,
     });
   }
 
@@ -272,7 +261,7 @@ export default function ProfileSetupScreen() {
             </Pressable>
             {openPicker === 'education' && (
               <View style={styles.options}>
-                {educationLevels.map((level) => (
+                {educationLevelOptions.map((level) => (
                   <Pressable
                     key={level}
                     accessibilityRole="button"
@@ -305,12 +294,62 @@ export default function ProfileSetupScreen() {
           </View>
 
           <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Qualification or field of study</Text>
+            <Text style={styles.label}>Qualification</Text>
             <TextInput
-              accessibilityLabel="Qualification or field of study"
+              accessibilityLabel="Qualification"
+              value={qualification}
+              onChangeText={setQualification}
+              placeholder="e.g. Diploma in Agricultural Management"
+              placeholderTextColor={AgriColors.muted}
+              style={styles.input}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>Field of study</Text>
+            <TextInput
+              accessibilityLabel="Field of study"
               value={fieldOfStudy}
               onChangeText={setFieldOfStudy}
-              placeholder="e.g. Diploma in Agricultural Management"
+              placeholder="e.g. Agricultural Science"
+              placeholderTextColor={AgriColors.muted}
+              style={styles.input}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>Current study status</Text>
+            <TextInput
+              accessibilityLabel="Current study status"
+              value={studyStatus}
+              onChangeText={setStudyStatus}
+              placeholder="e.g. Currently studying"
+              placeholderTextColor={AgriColors.muted}
+              style={styles.input}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>Year of study</Text>
+            <TextInput
+              accessibilityLabel="Year of study"
+              keyboardType="number-pad"
+              value={yearOfStudy}
+              onChangeText={setYearOfStudy}
+              placeholder="e.g. 2"
+              placeholderTextColor={AgriColors.muted}
+              style={styles.input}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>Expected graduation year</Text>
+            <TextInput
+              accessibilityLabel="Expected graduation year"
+              keyboardType="number-pad"
+              value={expectedGraduationYear}
+              onChangeText={setExpectedGraduationYear}
+              placeholder="e.g. 2028"
               placeholderTextColor={AgriColors.muted}
               style={styles.input}
             />
@@ -354,11 +393,11 @@ export default function ProfileSetupScreen() {
 
           <View style={styles.fieldGroup}>
             <View style={styles.labelRow}>
-              <Text style={styles.label}>Interests</Text>
+              <Text style={styles.label}>Agricultural career interests</Text>
               <Text style={styles.helper}>Choose any or add your own</Text>
             </View>
             <View style={styles.chipList}>
-              {[...new Set([...interestOptions, ...interests])].map((interest) => (
+              {[...new Set([...agriculturalInterestOptions, ...interests])].map((interest) => (
                 <ChoiceChip
                   key={interest}
                   label={interest}
@@ -399,31 +438,84 @@ export default function ProfileSetupScreen() {
           </View>
 
           <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Preferred opportunity types</Text>
+            <Text style={styles.label}>Opportunity categories</Text>
             <Text style={styles.helper}>Select all that apply</Text>
             <View style={styles.checklist}>
-              {opportunityTypes.map((type) => (
+              {opportunityCategoryOptions.map(({ value, label }) => (
                 <ChecklistOption
-                  key={type}
-                  label={type}
-                  selected={selectedOpportunityTypes.includes(type)}
-                  onPress={() => toggleOpportunityType(type)}
+                  key={value}
+                  label={label}
+                  selected={opportunityCategories.includes(value)}
+                  onPress={() => toggleValue(
+                    opportunityCategories,
+                    value,
+                    setOpportunityCategories,
+                  )}
                 />
               ))}
             </View>
           </View>
 
           <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Preferred location</Text>
-            <Text style={styles.helper}>Optional</Text>
+            <Text style={styles.label}>Preferred provinces</Text>
+            <Text style={styles.helper}>Select all that apply</Text>
+            <View style={styles.chipList}>
+              {[...new Set([...provinceOptions, ...preferredProvinces])].map((province) => (
+                <ChoiceChip
+                  key={province}
+                  label={province}
+                  selected={preferredProvinces.includes(province)}
+                  onPress={() => toggleValue(
+                    preferredProvinces,
+                    province,
+                    setPreferredProvinces,
+                  )}
+                />
+              ))}
+            </View>
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>Additional location details</Text>
+            <Text style={styles.helper}>Optional area, town or region</Text>
             <TextInput
-              accessibilityLabel="Preferred location"
+              accessibilityLabel="Additional location details"
               value={location}
               onChangeText={setLocation}
-              placeholder="e.g. Gauteng, South Africa"
+              placeholder="e.g. Polokwane"
               placeholderTextColor={AgriColors.muted}
               style={styles.input}
             />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>Career goals</Text>
+            <TextInput
+              accessibilityLabel="Career goals"
+              value={careerGoals}
+              onChangeText={setCareerGoals}
+              placeholder="Describe the agricultural career you hope to build"
+              placeholderTextColor={AgriColors.muted}
+              multiline
+              textAlignVertical="top"
+              style={[styles.input, styles.multilineInput]}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={styles.label}>Notification preferences</Text>
+            <View style={styles.checklist}>
+              <ChecklistOption
+                label="Deadline alerts"
+                selected={deadlineAlertsEnabled}
+                onPress={() => setDeadlineAlertsEnabled((enabled) => !enabled)}
+              />
+              <ChecklistOption
+                label="Opportunity-match notifications"
+                selected={matchNotificationsEnabled}
+                onPress={() => setMatchNotificationsEnabled((enabled) => !enabled)}
+              />
+            </View>
           </View>
 
           {message ? (
@@ -708,6 +800,10 @@ const styles = StyleSheet.create({
     color: AgriColors.text,
     fontSize: 11,
     fontWeight: '600',
+  },
+  multilineInput: {
+    minHeight: 84,
+    paddingTop: 10,
   },
   institutionHelper: {
     marginTop: 6,

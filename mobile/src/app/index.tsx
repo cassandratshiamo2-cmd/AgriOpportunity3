@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { Redirect, router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -29,7 +29,8 @@ function getServerHydrationSnapshot() {
 }
 
 export default function WelcomeScreen() {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, isSessionVerified, accountType, setAccountType, error } = useAuth();
+  const [selectionError, setSelectionError] = useState<string | null>(null);
   const { height } = useWindowDimensions();
   const hasHydrated = useSyncExternalStore(
     subscribeToHydration,
@@ -40,6 +41,20 @@ export default function WelcomeScreen() {
   const heroHeight =
     Platform.OS === 'web' && !hasHydrated ? 315 : Math.min(height * 0.41, 360);
 
+  async function openAuth(account: 'user' | 'admin', destination: '/login' | '/register') {
+    try {
+      await setAccountType(account);
+      setSelectionError(null);
+      router.push(destination);
+    } catch (selectionFailure) {
+      setSelectionError(
+        selectionFailure instanceof Error
+          ? selectionFailure.message
+          : 'Unable to save the selected account type.',
+      );
+    }
+  }
+
   if (isLoading) {
     return (
       <View style={styles.loadingScreen}>
@@ -47,7 +62,9 @@ export default function WelcomeScreen() {
       </View>
     );
   }
-  if (user) return <Redirect href="/(tabs)/home" />;
+  if (user && isSessionVerified) {
+    return <Redirect href={user.role === 'admin' ? '/admin-dashboard' : '/(tabs)/home'} />;
+  }
 
   return (
     <View style={styles.screen}>
@@ -83,20 +100,50 @@ export default function WelcomeScreen() {
           place.
         </Text>
 
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push('/register')}
-          style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
-          <Text style={styles.primaryButtonText}>Get Started</Text>
-          <Text style={styles.buttonArrow}>›</Text>
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push('/login')}
-          style={({ pressed }) => [styles.loginLink, pressed && styles.pressed]}>
-          <Text style={styles.loginText}>I already have an account</Text>
-        </Pressable>
+        <Text style={styles.accountPrompt}>Choose your account type</Text>
+        <View style={styles.accountChoices}>
+          <View style={[
+            styles.accountCard,
+            accountType === 'user' && styles.accountCardSelected,
+          ]}>
+            <Text style={styles.accountTitle}>User</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void openAuth('user', '/login')}
+              style={({ pressed }) => [styles.accountButton, pressed && styles.pressed]}>
+              <Text style={styles.accountButtonText}>User Login</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void openAuth('user', '/register')}
+              style={({ pressed }) => [styles.accountButton, styles.accountButtonSecondary, pressed && styles.pressed]}>
+              <Text style={styles.accountButtonSecondaryText}>Register as User</Text>
+            </Pressable>
+          </View>
+          <View style={[
+            styles.accountCard,
+            accountType === 'admin' && styles.accountCardSelected,
+          ]}>
+            <Text style={styles.accountTitle}>Administrator</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void openAuth('admin', '/login')}
+              style={({ pressed }) => [styles.accountButton, pressed && styles.pressed]}>
+              <Text style={styles.accountButtonText}>Administrator Login</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void openAuth('admin', '/register')}
+              style={({ pressed }) => [styles.accountButton, styles.accountButtonSecondary, pressed && styles.pressed]}>
+              <Text style={styles.accountButtonSecondaryText}>Register as Administrator</Text>
+            </Pressable>
+          </View>
+        </View>
+        {selectionError || error ? (
+          <Text accessibilityLiveRegion="polite" style={styles.selectionError}>
+            {selectionError ?? error}
+          </Text>
+        ) : null}
 
         <Pressable
           accessibilityRole="button"
@@ -215,43 +262,64 @@ const styles = StyleSheet.create({
     marginTop: 9,
     maxWidth: 330,
   },
-  primaryButton: {
-    height: 44,
-    marginTop: 17,
-    paddingHorizontal: 18,
-    borderRadius: 9,
-    backgroundColor: AgriColors.forest,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexDirection: 'row',
-    shadowColor: '#0B2E24',
-    shadowOpacity: 0.16,
-    shadowRadius: 7,
-    shadowOffset: { width: 0, height: 3 },
-    elevation: 3,
-  },
-  primaryButtonText: {
-    color: AgriColors.paper,
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  buttonArrow: {
-    color: AgriColors.paper,
-    position: 'absolute',
-    right: 17,
-    fontSize: 21,
-    lineHeight: 23,
-  },
-  loginLink: {
-    minHeight: 43,
-    marginTop: 3,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  loginText: {
+  accountPrompt: {
     color: AgriColors.text,
     fontSize: 10,
-    fontWeight: '600',
+    fontWeight: '700',
+    marginTop: 15,
+    marginBottom: 8,
+  },
+  accountChoices: {
+    flexDirection: 'row',
+    gap: 9,
+  },
+  accountCard: {
+    flex: 1,
+    padding: 9,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 10,
+    backgroundColor: AgriColors.paper,
+  },
+  accountCardSelected: {
+    borderColor: AgriColors.forest,
+  },
+  accountTitle: {
+    color: AgriColors.forest,
+    fontSize: 10,
+    fontWeight: '700',
+    minHeight: 24,
+  },
+  accountButton: {
+    minHeight: 34,
+    paddingHorizontal: 5,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: AgriColors.forest,
+  },
+  accountButtonText: {
+    color: AgriColors.paper,
+    fontSize: 8,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  accountButtonSecondary: {
+    marginTop: 6,
+    borderWidth: 1,
+    borderColor: AgriColors.forest,
+    backgroundColor: AgriColors.paper,
+  },
+  accountButtonSecondaryText: {
+    color: AgriColors.forest,
+    fontSize: 8,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  selectionError: {
+    marginTop: 8,
+    color: '#B42318',
+    fontSize: 9,
   },
   demoLink: {
     alignSelf: 'center',

@@ -5,6 +5,7 @@ import type { opportunityDiscoveryCandidates } from '../src/db/schema/index.js';
 import { processAutomaticOpportunity } from '../src/services/automatic-opportunity-publisher.js';
 import { shouldOpenGlobalDiscoveryCircuit } from '../src/services/discovery-circuit-breaker.js';
 import { decideAutomaticPublication } from '../src/services/discovery-decision.js';
+import { serializeDiscoveryPermissionNotes } from '../src/services/discovery-permission.js';
 
 const now = new Date('2026-11-09T12:00:00.000Z');
 
@@ -56,7 +57,14 @@ const source = {
   accessApproved: true,
   termsUrl: 'https://agency.example.org/reuse-terms',
   permissionExpiresAt: null,
-  permissionScope: ['collection', 'republication', 'attribution', 'polling'],
+  permissionScope: ['access', 'extraction', 'storage', 'republication', 'attribution', 'polling'],
+  accessNotes: serializeDiscoveryPermissionNotes({
+    basis: 'written_permission',
+    validFrom: '2026-11-08T00:00:00.000Z',
+    reviewedBy: 'Test reviewer',
+    reviewedAt: '2026-11-08T00:00:00.000Z',
+    permittedContent: ['Internship'],
+  }),
 };
 
 test('complete candidate from a permissioned enabled source is eligible for automatic publication', () => {
@@ -131,29 +139,29 @@ test('expired listings, withdrawn adverts, exact duplicates, and unsafe links ar
   assert.ok(unsafe.reasonCodes.includes('APPLICATION_URL_SAFE'));
 });
 
-test('automatic publisher needs no learner or administrator session and persists its decision', async () => {
+test('complete discovered candidates remain unpublished until administrator approval', async () => {
   const applied: string[] = [];
   const result = await processAutomaticOpportunity(candidate, source, {
     async apply(decision) {
       applied.push(decision.outcome);
       return 'applied';
     },
-  }, { now, publicationEnabled: true });
-  assert.equal(result.outcome, 'publish');
-  assert.deepEqual(applied, ['publish']);
+  }, { now });
+  assert.equal(result.outcome, 'hold');
+  assert.ok(result.reasonCodes.includes('ADMIN_REVIEW_REQUIRED'));
+  assert.deepEqual(applied, ['hold']);
 });
 
-test('publication race converts the candidate to a duplicate without publishing twice', async () => {
+test('automatic discovery never enters the publication race path', async () => {
   const applied: string[] = [];
   const result = await processAutomaticOpportunity(candidate, source, {
     async apply(decision) {
       applied.push(decision.outcome);
       return decision.outcome === 'publish' ? 'duplicate' : 'applied';
     },
-  }, { now, publicationEnabled: true });
-  assert.equal(result.outcome, 'reject');
-  assert.ok(result.reasonCodes.includes('DUPLICATE_CHECK'));
-  assert.deepEqual(applied, ['publish', 'reject']);
+  }, { now });
+  assert.equal(result.outcome, 'hold');
+  assert.deepEqual(applied, ['hold']);
 });
 
 test('global circuit breaker opens only after consecutive recent failures', () => {

@@ -1,19 +1,37 @@
 export type ProfileSetupValues = {
   educationLevel: string;
+  qualification?: string;
   institution: string;
   fieldOfStudy: string;
+  studyStatus?: string;
+  yearOfStudy?: number | null;
+  expectedGraduationYear?: number | null;
   skills: string[];
   interests: string[];
+  opportunityCategories?: string[];
   location: string;
+  preferredProvinces?: string[];
+  careerGoals?: string;
+  deadlineAlertsEnabled?: boolean;
+  matchNotificationsEnabled?: boolean;
 };
 
 export type ProfileSetupPayload = {
   educationLevel: string;
+  qualification?: string | null;
   institution: string | null;
   fieldOfStudy: string;
+  studyStatus?: string | null;
+  yearOfStudy?: number | null;
+  expectedGraduationYear?: number | null;
   skills: string[];
   interests: string[];
+  opportunityCategories?: string[];
   location: string | null;
+  preferredProvinces?: string[];
+  careerGoals?: string | null;
+  deadlineAlertsEnabled?: boolean;
+  matchNotificationsEnabled?: boolean;
 };
 
 export type ProfileSetupSaveResult = {
@@ -30,24 +48,23 @@ export type ProfileSetupSubmitActions = {
 
 export type AuthenticatedDestination = '/profile-setup' | '/(tabs)/home';
 
-export function getProfileSetupInterests(
-  interests: string[],
-  opportunityTypes: string[],
-): string[] {
-  const selected = opportunityTypes.includes('All relevant opportunities')
-    ? interests
-    : [...interests, ...opportunityTypes];
-  return [...new Set(selected)];
-}
-
 type SavedProfile = Omit<
   ProfileSetupValues,
-  'educationLevel' | 'institution' | 'fieldOfStudy' | 'location'
+  | 'educationLevel'
+  | 'qualification'
+  | 'institution'
+  | 'fieldOfStudy'
+  | 'studyStatus'
+  | 'location'
+  | 'careerGoals'
 > & {
   educationLevel: string | null;
+  qualification?: string | null;
   institution: string | null;
   fieldOfStudy: string | null;
+  studyStatus?: string | null;
   location: string | null;
+  careerGoals?: string | null;
 };
 
 type ProfileResponse = { profile: SavedProfile };
@@ -79,8 +96,10 @@ export async function navigateAfterAuthentication(
     const { profile } = await fetchProfile();
     const values: ProfileSetupValues = {
       educationLevel: profile.educationLevel ?? '',
+      qualification: profile.qualification ?? '',
       institution: profile.institution ?? '',
       fieldOfStudy: profile.fieldOfStudy ?? '',
+      studyStatus: profile.studyStatus ?? '',
       skills: profile.skills,
       interests: profile.interests,
       location: profile.location ?? '',
@@ -124,11 +143,38 @@ export function createProfileSetupSubmitHandler(
     try {
       const result = await actions.save({
         educationLevel: values.educationLevel,
+        ...(values.qualification !== undefined
+          ? { qualification: values.qualification.trim() || null }
+          : {}),
         institution: values.institution.trim() || null,
         fieldOfStudy: values.fieldOfStudy.trim(),
+        ...(values.studyStatus !== undefined
+          ? { studyStatus: values.studyStatus.trim() || null }
+          : {}),
+        ...(values.yearOfStudy !== undefined
+          ? { yearOfStudy: values.yearOfStudy }
+          : {}),
+        ...(values.expectedGraduationYear !== undefined
+          ? { expectedGraduationYear: values.expectedGraduationYear }
+          : {}),
         skills: values.skills,
         interests: values.interests,
+        ...(values.opportunityCategories !== undefined
+          ? { opportunityCategories: values.opportunityCategories }
+          : {}),
         location: values.location.trim() || null,
+        ...(values.preferredProvinces !== undefined
+          ? { preferredProvinces: values.preferredProvinces }
+          : {}),
+        ...(values.careerGoals !== undefined
+          ? { careerGoals: values.careerGoals.trim() || null }
+          : {}),
+        ...(values.deadlineAlertsEnabled !== undefined
+          ? { deadlineAlertsEnabled: values.deadlineAlertsEnabled }
+          : {}),
+        ...(values.matchNotificationsEnabled !== undefined
+          ? { matchNotificationsEnabled: values.matchNotificationsEnabled }
+          : {}),
       });
       actions.onSaved(result);
     } catch (error) {

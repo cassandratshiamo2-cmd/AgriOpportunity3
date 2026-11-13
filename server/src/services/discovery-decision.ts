@@ -1,6 +1,10 @@
 import { isIP } from 'node:net';
 
 import type { opportunityDiscoveryCandidates } from '../db/schema/index.js';
+import {
+  assessDiscoveryPermission,
+  isContentWithinDiscoveryPermission,
+} from './discovery-permission.js';
 import { discoveryCategories, isHttpsUrl, isValidIsoDate } from './discovery-validation.js';
 
 type Candidate = typeof opportunityDiscoveryCandidates.$inferSelect;
@@ -17,6 +21,7 @@ export type AutomaticDiscoverySource = {
   termsUrl: string | null;
   permissionExpiresAt: Date | null;
   permissionScope: string[];
+  accessNotes: string | null;
 };
 
 export type DiscoveryDecision = {
@@ -37,12 +42,6 @@ export type DiscoveryDecision = {
   decidedAt: Date;
 };
 
-const requiredPermissionScope = [
-  'collection',
-  'republication',
-  'attribution',
-  'polling',
-] as const;
 const validCategories = new Set<string>(discoveryCategories);
 
 function isSafeHttpsUrl(value: string | null | undefined): boolean {
@@ -144,20 +143,24 @@ export function decideAutomaticPublication(
     'The source explicitly marked this advert as withdrawn or closed.',
     'reject',
   );
-  const permissionScope = new Set(source.permissionScope);
   add(
     'SOURCE_ENABLED',
     source.enabled && !source.paused,
     'The discovery source must be explicitly enabled.',
     'reject',
   );
+  const permission = assessDiscoveryPermission(source, now);
   add(
-    'SOURCE_PERMISSION',
-    source.accessApproved &&
-      isSafeHttpsUrl(source.termsUrl) &&
-    (!source.permissionExpiresAt || source.permissionExpiresAt.getTime() > now.getTime()) &&
-      requiredPermissionScope.every((scope) => permissionScope.has(scope)),
-    'Source permission evidence must cover collection, republication, attribution, and polling.',
+    permission.reasonCode ?? 'SOURCE_PERMISSION',
+    permission.allowed,
+    permission.reason ??
+      'Source permission must be valid, current, and cover every required action.',
+    'reject',
+  );
+  add(
+    'PERMITTED_CONTENT',
+    isContentWithinDiscoveryPermission(permission, candidate.category),
+    'Current source permission does not cover this opportunity content.',
     'reject',
   );
   add(

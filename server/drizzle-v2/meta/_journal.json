@@ -64,6 +64,13 @@
       "when": 1794300000000,
       "tag": "0008_automatic_discovery_publication",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1794489032339,
+      "tag": "0009_romantic_captain_cross",
+      "breakpoints": true
     }
   ]
 }

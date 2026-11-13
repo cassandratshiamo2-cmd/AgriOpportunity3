@@ -7,6 +7,7 @@ import {
   loadDeploymentDiscoveryConfig,
   type DeploymentDiscoverySource,
 } from './discovery-source-config.js';
+import { serializeDiscoveryPermissionNotes } from './discovery-permission.js';
 
 type SourceRow = typeof opportunitySources.$inferInsert;
 
@@ -19,18 +20,15 @@ export type DeploymentDiscoverySourceTransaction = (
   operation: (store: DeploymentDiscoverySourceStore) => Promise<string[]>,
 ) => Promise<string[]>;
 
-function getDeploymentOwnershipNotes(source: DeploymentDiscoverySource): string {
-  return `deployment-discovery-config:v1\n${JSON.stringify({
-    permission: source.permission
-      ? {
-          basis: source.permission.basis,
-          scope: source.permission.scope,
-          reviewedBy: source.permission.reviewedBy,
-          reviewedAt: source.permission.reviewedAt,
-          expiresAt: source.permission.expiresAt ?? null,
-        }
-      : null,
-  })}`;
+function getDeploymentOwnershipNotes(source: DeploymentDiscoverySource): string | null {
+  if (!source.permission) return null;
+  return serializeDiscoveryPermissionNotes({
+    basis: source.permission.basis,
+    validFrom: source.permission.validFrom,
+    reviewedBy: source.permission.reviewedBy,
+    reviewedAt: source.permission.reviewedAt,
+    permittedContent: source.permission.permittedContent,
+  });
 }
 
 export async function applyDeploymentDiscoverySourceConfig(

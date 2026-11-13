@@ -15,7 +15,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { apiRequest, authenticatedApiRequest } from '@/services/api';
-import type { Opportunity } from '@/components/opportunity-card';
+import {
+  MatchEligibilityDisclaimer,
+  type Opportunity,
+} from '@/components/opportunity-card';
 import {
   referenceOpportunities,
 } from '@/data/reference-opportunities';
@@ -76,6 +79,17 @@ function closingSoonCount(items: Opportunity[]): number {
     const closing = new Date(`${closingDate}T00:00:00`);
     return Number.isFinite(closing.getTime()) && closing >= today && closing <= limit;
   }).length;
+}
+
+function getSavedDeadlineSubtitle(
+  savedError: string | null,
+  savedCount: number,
+  deadlineCount: number,
+): string {
+  if (savedError) return savedError;
+  if (deadlineCount > 0) return 'Saved opportunities need your attention.';
+  if (savedCount > 0) return 'No saved opportunities are closing in the next seven days.';
+  return 'Save opportunities to keep track of their closing dates.';
 }
 
 function formatClosingDate(value: string): string {
@@ -505,12 +519,7 @@ export default function HomeScreen() {
                   `${deadlineCount} ${deadlineCount === 1 ? 'deadline' : 'deadlines'} coming up`}
               </Text>
               <Text style={styles.deadlineSubtitle}>
-                {savedError ?? 'Your saved opportunities could not be checked.'}
-                {!savedError ? (
-                  deadlineCount > 0
-                    ? ' Saved opportunities need your attention.'
-                    : ' Save opportunities to keep track of their closing dates.'
-                ) : null}
+                {getSavedDeadlineSubtitle(savedError, savedIds.length, deadlineCount)}
               </Text>
             </View>
             <Text style={styles.bannerArrow}>›</Text>
@@ -633,6 +642,9 @@ function DashboardOpportunityCard({
                 {opportunity.matchReasons.join(' ')}
               </Text>
             ) : null}
+            {opportunity.matchScore !== undefined ? (
+              <MatchEligibilityDisclaimer />
+            ) : null}
             {opportunity.isSample ? (
               <Text style={styles.sampleLabel}>SAMPLE / REFERENCE</Text>
             ) : null}
@@ -676,29 +688,31 @@ function DashboardClosingCard({
   const router = useRouter();
   return (
     <View style={styles.closingCard}>
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => router.push({
-          pathname: '/opportunity/[id]',
-          params: { id: opportunity.id },
-        })}
-        style={({ pressed }) => [styles.closingMain, pressed && styles.pressed]}>
-        <View style={styles.closingIcon}>
-          <BriefcaseIcon />
-        </View>
-        <View style={styles.closingCopy}>
-          <Text style={styles.opportunityCategory}>
-            {opportunity.category.toUpperCase()}
-          </Text>
-          <Text numberOfLines={2} style={styles.closingOpportunityTitle}>
-            {opportunity.title}
-          </Text>
-          <Text numberOfLines={1} style={styles.opportunityOrganisation}>
-            {opportunity.organisation}
-          </Text>
-        </View>
+      <View style={styles.closingMain}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push({
+            pathname: '/opportunity/[id]',
+            params: { id: opportunity.id },
+          })}
+          style={({ pressed }) => [styles.closingDetails, pressed && styles.pressed]}>
+          <View style={styles.closingIcon}>
+            <BriefcaseIcon />
+          </View>
+          <View style={styles.closingCopy}>
+            <Text style={styles.opportunityCategory}>
+              {opportunity.category.toUpperCase()}
+            </Text>
+            <Text numberOfLines={2} style={styles.closingOpportunityTitle}>
+              {opportunity.title}
+            </Text>
+            <Text numberOfLines={1} style={styles.opportunityOrganisation}>
+              {opportunity.organisation}
+            </Text>
+          </View>
+        </Pressable>
         <SaveButton saved={saved} isSaving={isSaving} onPress={onSave} />
-      </Pressable>
+      </View>
       <View style={styles.closingFooter}>
         <View style={styles.closingMeta}>
           <CalendarIcon />
@@ -1349,6 +1363,13 @@ const styles = StyleSheet.create({
   },
   closingMain: {
     minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 9,
+  },
+  closingDetails: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 9,

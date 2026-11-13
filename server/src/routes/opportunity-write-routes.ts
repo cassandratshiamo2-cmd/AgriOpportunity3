@@ -1,9 +1,9 @@
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 
 import { getDatabase } from '../db/client.js';
-import { opportunities, organizationMemberships } from '../db/schema/index.js';
+import { opportunities } from '../db/schema/index.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { recordNewOpportunityNotifications } from '../services/notification-service.js';
 import { opportunityCategorySchema as categorySchema } from '../services/opportunity-query.js';
@@ -13,31 +13,49 @@ type Opportunity = typeof opportunities.$inferSelect;
 type OpportunityInsert = typeof opportunities.$inferInsert;
 type OpportunityUpdate = Partial<OpportunityInsert>;
 
-const opportunityInputSchema = z.object({
+const httpsUrlSchema = z.string().url().refine((value) => {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+});
+
+const opportunityFieldsSchema = z.object({
   title: z.string().trim().min(3).max(250),
   description: z.string().trim().min(10),
   category: categorySchema,
   organisation: z.string().trim().min(2).max(200),
   organizationId: z.string().uuid().nullable().optional(),
-  requirements: z.array(z.string().trim().min(1).max(500)).max(50).default([]),
-  educationRequirements: z.array(z.string().trim().min(1).max(250)).max(30).default([]),
-  eligibilityRequirements: z.array(z.string().trim().min(1).max(500)).max(50).default([]),
-  skillsRequirements: z.array(z.string().trim().min(1).max(150)).max(50).default([]),
+  requirements: z.array(z.string().trim().min(1).max(500)).max(50),
+  educationRequirements: z.array(z.string().trim().min(1).max(250)).max(30),
+  eligibilityRequirements: z.array(z.string().trim().min(1).max(500)).max(50),
+  skillsRequirements: z.array(z.string().trim().min(1).max(150)).max(50),
   location: z.string().trim().min(2).max(200),
+  openingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   closingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  officialApplicationUrl: z.string().url().refine((value) => new URL(value).protocol === 'https:'),
+  fundingBenefits: z.string().trim().max(5000).nullable().optional(),
+  applicationInstructions: z.string().trim().max(5000).nullable().optional(),
+  officialApplicationUrl: httpsUrlSchema,
   sourceName: z.string().trim().max(200).nullable().optional(),
-  sourceUrl: z.string().url().refine((value) => new URL(value).protocol === 'https:').nullable().optional(),
+  sourceUrl: httpsUrlSchema.nullable().optional(),
+  advertUrl: httpsUrlSchema.nullable().optional(),
   status: z.enum(['draft', 'published', 'closed']).optional(),
 });
 
-const opportunityPatchSchema = opportunityInputSchema.partial().refine(
+const opportunityInputSchema = opportunityFieldsSchema.extend({
+  requirements: opportunityFieldsSchema.shape.requirements.default([]),
+  educationRequirements: opportunityFieldsSchema.shape.educationRequirements.default([]),
+  eligibilityRequirements: opportunityFieldsSchema.shape.eligibilityRequirements.default([]),
+  skillsRequirements: opportunityFieldsSchema.shape.skillsRequirements.default([]),
+});
+
+const opportunityPatchSchema = opportunityFieldsSchema.partial().refine(
   (value) => Object.keys(value).length > 0,
   'At least one field is required.',
 );
 
 export interface OpportunityWriteStore {
-  hasOrganizationMembership(userId: string, organizationId: string): Promise<boolean>;
   findOpportunity(id: string): Promise<Opportunity | undefined>;
   createOpportunity(values: OpportunityInsert): Promise<Opportunity | undefined>;
   updateOpportunity(id: string, values: OpportunityUpdate): Promise<Opportunity | undefined>;
@@ -50,18 +68,6 @@ export interface OpportunityWriteDependencies {
 }
 
 const databaseStore: OpportunityWriteStore = {
-  async hasOrganizationMembership(userId, organizationId) {
-    const [membership] = await getDatabase()
-      .select({ id: organizationMemberships.id })
-      .from(organizationMemberships)
-      .where(and(
-        eq(organizationMemberships.organizationId, organizationId),
-        eq(organizationMemberships.userId, userId),
-      ))
-      .limit(1);
-    return Boolean(membership);
-  },
-
   async findOpportunity(id) {
     const [opportunity] = await getDatabase()
       .select()
@@ -104,26 +110,23 @@ export function createOpportunityWriteRouter(
     const userId = getAuthenticatedUserId(request, response);
     const actor = request.authenticatedUser;
     if (!userId || !actor) return;
+    if (actor.role !== 'admin') {
+      response.status(403).json({ error: 'Only an administrator can create opportunities.' });
+      return;
+    }
 
     const input = opportunityInputSchema.safeParse(request.body);
-    if (!input.success || !isValidIsoDate(input.data?.closingDate ?? '')) {
+    if (
+      !input.success ||
+      !isValidIsoDate(input.data?.closingDate ?? '') ||
+      (typeof input.data?.openingDate === 'string' &&
+        !isValidIsoDate(input.data.openingDate))
+    ) {
       response.status(400).json({ error: 'Opportunity details are invalid.' });
       return;
     }
 
     const organizationId = input.data.organizationId ?? null;
-    if (actor.role !== 'admin' && input.data.status === 'published') {
-      response.status(403).json({ error: 'Only an administrator can publish opportunities.' });
-      return;
-    }
-    if (
-      actor.role !== 'admin' &&
-      (!organizationId ||
-        !await dependencies.store.hasOrganizationMembership(userId, organizationId))
-    ) {
-      response.status(403).json({ error: 'You cannot manage listings for this organization.' });
-      return;
-    }
 
     try {
       const opportunity = await dependencies.store.createOpportunity({
@@ -131,7 +134,7 @@ export function createOpportunityWriteRouter(
         organizationId,
         status: input.data.status ?? 'draft',
       });
-      if (opportunity?.status === 'published' && actor.role === 'admin') {
+      if (opportunity?.status === 'published') {
         await dependencies.notifyPublished(opportunity);
       }
       response.status(201).json({ opportunity });
@@ -144,13 +147,18 @@ export function createOpportunityWriteRouter(
     const userId = getAuthenticatedUserId(request, response);
     const actor = request.authenticatedUser;
     if (!userId || !actor) return;
+    if (actor.role !== 'admin') {
+      response.status(403).json({ error: 'Only an administrator can modify opportunities.' });
+      return;
+    }
 
     const id = z.string().uuid().safeParse(request.params.id);
     const input = opportunityPatchSchema.safeParse(request.body);
     if (
       !id.success ||
       !input.success ||
-      (input.data.closingDate !== undefined && !isValidIsoDate(input.data.closingDate))
+      (input.data.closingDate !== undefined && !isValidIsoDate(input.data.closingDate)) ||
+      (typeof input.data.openingDate === 'string' && !isValidIsoDate(input.data.openingDate))
     ) {
       response.status(400).json({ error: 'Opportunity ID or details are invalid.' });
       return;
@@ -162,28 +170,6 @@ export function createOpportunityWriteRouter(
       return;
     }
 
-    if (actor.role !== 'admin') {
-      if (existing.status === 'published') {
-        response.status(403).json({ error: 'Published listings can only be modified by an administrator.' });
-        return;
-      }
-      if (input.data.status === 'published') {
-        response.status(403).json({ error: 'Only an administrator can publish opportunities.' });
-        return;
-      }
-      const targetOrganizationId = input.data.organizationId === undefined
-        ? existing.organizationId
-        : input.data.organizationId;
-      if (
-        targetOrganizationId !== existing.organizationId ||
-        !existing.organizationId ||
-        !await dependencies.store.hasOrganizationMembership(userId, existing.organizationId)
-      ) {
-        response.status(403).json({ error: 'You cannot manage this opportunity.' });
-        return;
-      }
-    }
-
     try {
       const opportunity = await dependencies.store.updateOpportunity(id.data, {
         ...input.data,
@@ -191,8 +177,7 @@ export function createOpportunityWriteRouter(
       });
       if (
         opportunity?.status === 'published' &&
-        existing.status !== 'published' &&
-        actor.role === 'admin'
+        existing.status !== 'published'
       ) {
         await dependencies.notifyPublished(opportunity);
       }

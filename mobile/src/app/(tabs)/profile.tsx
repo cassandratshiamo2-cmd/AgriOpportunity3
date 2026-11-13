@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useRouter, type Href } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -12,36 +12,45 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AgriColors } from '@/constants/agrio-design';
-import { OpportunityCard, type Opportunity } from '@/components/opportunity-card';
+import {
+  MatchEligibilityDisclaimer,
+  OpportunityCard,
+  type Opportunity,
+} from '@/components/opportunity-card';
 import { useAuth } from '@/services/auth-context';
 import { authenticatedApiRequest } from '@/services/api';
+import {
+  agriculturalInterestOptions,
+  opportunityCategoryOptions,
+  parseOptionalYear,
+  provinceOptions,
+  skillOptions,
+  splitProfileSelections,
+} from '@/services/profile-customization';
+import { getProfileSectionPath } from '@/services/profile-section-editing';
 
 type Profile = {
   fullName: string;
   educationLevel: string | null;
+  qualification: string | null;
   institution: string | null;
   fieldOfStudy: string | null;
+  studyStatus: string | null;
+  yearOfStudy: number | null;
+  expectedGraduationYear: number | null;
   interests: string[];
+  opportunityCategories: string[];
   skills: string[];
   location: string | null;
+  preferredProvinces: string[];
+  careerGoals: string | null;
+  deadlineAlertsEnabled: boolean;
+  matchNotificationsEnabled: boolean;
 };
 type ProfileResponse = { profile: Profile; completion: number };
 type RecommendationResponse = {
   items: { opportunity: Opportunity; matchScore: number; matchReasons: string[] }[];
 };
-const opportunityTypes = [
-  'Bursary',
-  'Internship',
-  'Learnership',
-  'Graduate placement',
-  'Programme',
-  'Job',
-] as const;
-
-function isOpportunityType(value: string): value is (typeof opportunityTypes)[number] {
-  return opportunityTypes.some((type) => type === value);
-}
-
 type ProfileRequest =
   | { ownerId: string; status: 'ready'; profile: Profile; completion: number }
   | { ownerId: string; status: 'missing' }
@@ -49,11 +58,20 @@ type ProfileRequest =
 type ProfileDraft = {
   fullName: string;
   educationLevel: string;
+  qualification: string;
   institution: string;
   fieldOfStudy: string;
-  interests: string;
-  skills: string;
+  studyStatus: string;
+  yearOfStudy: string;
+  expectedGraduationYear: string;
+  interests: string[];
+  opportunityCategories: string[];
+  skills: string[];
   location: string;
+  preferredProvinces: string[];
+  careerGoals: string;
+  deadlineAlertsEnabled: boolean;
+  matchNotificationsEnabled: boolean;
 };
 type RecommendationState = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -63,14 +81,29 @@ function isApiError(error: unknown, status: number): boolean {
 }
 
 function toDraft(profile: Profile): ProfileDraft {
+  const selections = splitProfileSelections(
+    profile.interests,
+    profile.opportunityCategories,
+    profile.preferredProvinces,
+    profile.location,
+  );
   return {
     fullName: profile.fullName,
     educationLevel: profile.educationLevel ?? '',
+    qualification: profile.qualification ?? '',
     institution: profile.institution ?? '',
     fieldOfStudy: profile.fieldOfStudy ?? '',
-    interests: profile.interests.join(', '),
-    skills: profile.skills.join(', '),
+    studyStatus: profile.studyStatus ?? '',
+    yearOfStudy: profile.yearOfStudy?.toString() ?? '',
+    expectedGraduationYear: profile.expectedGraduationYear?.toString() ?? '',
+    interests: selections.interests,
+    opportunityCategories: selections.opportunityCategories,
+    skills: profile.skills,
     location: profile.location ?? '',
+    preferredProvinces: selections.preferredProvinces,
+    careerGoals: profile.careerGoals ?? '',
+    deadlineAlertsEnabled: profile.deadlineAlertsEnabled,
+    matchNotificationsEnabled: profile.matchNotificationsEnabled,
   };
 }
 
@@ -81,10 +114,6 @@ function initials(name: string): string {
 
 function listSummary(values: string[], empty: string): string {
   return values.length > 0 ? values.join(', ') : empty;
-}
-
-function parseList(value: string): string[] {
-  return [...new Set(value.split(',').map((item) => item.trim()).filter(Boolean))];
 }
 
 export default function ProfileScreen() {
@@ -103,6 +132,8 @@ export default function ProfileScreen() {
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [isPrivacyExpanded, setIsPrivacyExpanded] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [customSkill, setCustomSkill] = useState('');
+  const [customInterest, setCustomInterest] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [recommendations, setRecommendations] = useState<
     RecommendationResponse['items']
@@ -147,7 +178,7 @@ export default function ProfileScreen() {
     return () => {
       active = false;
     };
-  }, [isAuthLoading, reloadKey, user]);
+  }, [isAuthLoading, profileRevision, reloadKey, user]);
 
   useEffect(() => {
     let active = true;
@@ -158,27 +189,10 @@ export default function ProfileScreen() {
       profileRequest.status !== 'ready'
     ) return () => { active = false; };
 
-    const selectedTypes = profileRequest.profile.interests.filter(isOpportunityType);
-    const queries = selectedTypes.length
-      ? selectedTypes.map((category) => {
-          const query = new URLSearchParams({ category });
-          return authenticatedApiRequest<RecommendationResponse>(
-            `/opportunities/recommended?${query.toString()}`,
-          );
-        })
-      : [authenticatedApiRequest<RecommendationResponse>('/opportunities/recommended')];
-
-    void Promise.all(queries)
-      .then((responses) => {
+    void authenticatedApiRequest<RecommendationResponse>('/opportunities/recommended')
+      .then((response) => {
         if (!active) return;
-        const byId = new Map<string, RecommendationResponse['items'][number]>();
-        for (const { items } of responses) {
-          for (const item of items) byId.set(item.opportunity.id, item);
-        }
-        const items = [...byId.values()].sort((left, right) =>
-          right.matchScore - left.matchScore ||
-          left.opportunity.closingDate.localeCompare(right.opportunity.closingDate),
-        );
+        const items = response.items;
         setRecommendations(items);
         setRecommendationState('ready');
         setRecommendationOwnerId(user.id);
@@ -211,6 +225,14 @@ export default function ProfileScreen() {
   const currentRequest = user && profileRequest?.ownerId === user.id ? profileRequest : null;
   const profile = currentRequest?.status === 'ready' ? currentRequest.profile : null;
   const completion = currentRequest?.status === 'ready' ? currentRequest.completion : 0;
+  const selections = profile
+    ? splitProfileSelections(
+        profile.interests,
+        profile.opportunityCategories,
+        profile.preferredProvinces,
+        profile.location,
+      )
+    : null;
   const currentRecommendationState: RecommendationState = !user
     ? 'idle'
     : recommendationOwnerId !== user.id || recommendationRevision !== profileRevision
@@ -223,13 +245,50 @@ export default function ProfileScreen() {
     if (!profile) return '';
     return [
       profile.educationLevel,
+      profile.qualification,
       profile.institution,
       profile.fieldOfStudy,
+      profile.studyStatus,
+      profile.yearOfStudy ? `Year ${profile.yearOfStudy}` : null,
+      profile.expectedGraduationYear
+        ? `Graduates ${profile.expectedGraduationYear}`
+        : null,
     ].filter(Boolean).join(' · ');
   }, [profile]);
 
-  function updateDraft(key: keyof ProfileDraft, value: string) {
+  function updateDraft(
+    key: keyof ProfileDraft,
+    value: string | string[] | boolean,
+  ) {
     setDraft((current) => current ? { ...current, [key]: value } : current);
+  }
+
+  function toggleDraftValue(key: 'interests' | 'opportunityCategories' | 'skills' | 'preferredProvinces', value: string) {
+    setDraft((current) => {
+      if (!current) return current;
+      const values = current[key];
+      return {
+        ...current,
+        [key]: values.includes(value)
+          ? values.filter((item) => item !== value)
+          : [...values, value],
+      };
+    });
+  }
+
+  function addDraftValue(key: 'interests' | 'skills', value: string) {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    setDraft((current) => {
+      if (!current) return current;
+      const values = current[key];
+      if (values.some((item) => item.toLocaleLowerCase() === trimmed.toLocaleLowerCase())) {
+        return current;
+      }
+      return { ...current, [key]: [...values, trimmed] };
+    });
+    if (key === 'skills') setCustomSkill('');
+    else setCustomInterest('');
   }
 
   function cancelEdit() {
@@ -244,6 +303,16 @@ export default function ProfileScreen() {
       setActionError('Enter your full name (at least 2 characters).');
       return;
     }
+    const yearOfStudy = parseOptionalYear(draft.yearOfStudy, 1, 20);
+    const expectedGraduationYear = parseOptionalYear(
+      draft.expectedGraduationYear,
+      1900,
+      2200,
+    );
+    if (!yearOfStudy.valid || !expectedGraduationYear.valid) {
+      setActionError('Enter a valid year of study (1–20) and expected graduation year.');
+      return;
+    }
 
     setIsSaving(true);
     setActionError(null);
@@ -253,11 +322,20 @@ export default function ProfileScreen() {
         body: JSON.stringify({
           fullName: draft.fullName.trim(),
           educationLevel: draft.educationLevel.trim() || null,
+          qualification: draft.qualification.trim() || null,
           institution: draft.institution.trim() || null,
           fieldOfStudy: draft.fieldOfStudy.trim() || null,
-          interests: parseList(draft.interests),
-          skills: parseList(draft.skills),
+          studyStatus: draft.studyStatus.trim() || null,
+          yearOfStudy: yearOfStudy.value,
+          expectedGraduationYear: expectedGraduationYear.value,
+          interests: draft.interests,
+          opportunityCategories: draft.opportunityCategories,
+          skills: draft.skills,
           location: draft.location.trim() || null,
+          preferredProvinces: draft.preferredProvinces,
+          careerGoals: draft.careerGoals.trim() || null,
+          deadlineAlertsEnabled: draft.deadlineAlertsEnabled,
+          matchNotificationsEnabled: draft.matchNotificationsEnabled,
         }),
       });
       profileUpdated();
@@ -405,8 +483,10 @@ export default function ProfileScreen() {
                   <View style={styles.personInfo}>
                     <Text style={styles.profileName}>{name || 'Your name'}</Text>
                     <Text style={styles.profileCaption}>{user.email}</Text>
-                    {profile.location ? (
-                      <Text style={styles.profileLocation}>{profile.location}</Text>
+                    {selections?.preferredProvinces.length ? (
+                      <Text style={styles.profileLocation}>
+                        {selections.preferredProvinces.join(', ')}
+                      </Text>
                     ) : null}
                   </View>
                 </View>
@@ -439,14 +519,23 @@ export default function ProfileScreen() {
                   title="Personal details"
                   subtitle={user.email}
                   editing={isEditing}
-                  editContent={
-                    <ProfileInput
-                      label="Full name"
-                      value={draft?.fullName ?? ''}
-                      onChangeText={(value) => updateDraft('fullName', value)}
-                      autoComplete="name"
-                    />
-                  }
+                  onPress={() => router.push(getProfileSectionPath('personal-details') as Href)}
+                  editContent={(
+                    <>
+                      <ProfileInput
+                        label="Full name"
+                        value={draft?.fullName ?? ''}
+                        onChangeText={(value) => updateDraft('fullName', value)}
+                        autoComplete="name"
+                      />
+                      <ProfileInput
+                        label="Email address (sign-in email)"
+                        value={user.email}
+                        onChangeText={() => undefined}
+                        editable={false}
+                      />
+                    </>
+                  )}
                 />
                 <View style={styles.divider} />
                 <ProfileRow
@@ -454,6 +543,7 @@ export default function ProfileScreen() {
                   title="Education & qualifications"
                   subtitle={educationSummary || 'Add your education details'}
                   editing={isEditing}
+                  onPress={() => router.push(getProfileSectionPath('education') as Href)}
                   editContent={(
                     <>
                       <ProfileInput
@@ -461,6 +551,12 @@ export default function ProfileScreen() {
                         value={draft?.educationLevel ?? ''}
                         onChangeText={(value) => updateDraft('educationLevel', value)}
                         placeholder="Education level"
+                      />
+                      <ProfileInput
+                        label="Qualification"
+                        value={draft?.qualification ?? ''}
+                        onChangeText={(value) => updateDraft('qualification', value)}
+                        placeholder="e.g. Diploma in Agricultural Management"
                       />
                       <ProfileInput
                         label="Institution"
@@ -474,6 +570,26 @@ export default function ProfileScreen() {
                         onChangeText={(value) => updateDraft('fieldOfStudy', value)}
                         placeholder="Field of study"
                       />
+                      <ProfileInput
+                        label="Current study status"
+                        value={draft?.studyStatus ?? ''}
+                        onChangeText={(value) => updateDraft('studyStatus', value)}
+                        placeholder="e.g. Currently studying"
+                      />
+                      <ProfileInput
+                        label="Year of study"
+                        value={draft?.yearOfStudy ?? ''}
+                        onChangeText={(value) => updateDraft('yearOfStudy', value)}
+                        placeholder="e.g. 2"
+                        keyboardType="number-pad"
+                      />
+                      <ProfileInput
+                        label="Expected graduation year"
+                        value={draft?.expectedGraduationYear ?? ''}
+                        onChangeText={(value) => updateDraft('expectedGraduationYear', value)}
+                        placeholder="e.g. 2028"
+                        keyboardType="number-pad"
+                      />
                     </>
                   )}
                 />
@@ -483,22 +599,31 @@ export default function ProfileScreen() {
                   title="Skills & interests"
                   subtitle={[
                     listSummary(profile.skills, ''),
-                    listSummary(profile.interests, ''),
+                    listSummary(selections?.interests ?? [], ''),
                   ].filter(Boolean).join(' · ') || 'Add your skills and interests'}
                   editing={isEditing}
+                  onPress={() => router.push(getProfileSectionPath('skills-interests') as Href)}
                   editContent={(
                     <>
-                      <ProfileInput
+                      <ProfileChipEditor
                         label="Skills"
-                        value={draft?.skills ?? ''}
-                        onChangeText={(value) => updateDraft('skills', value)}
-                        placeholder="Separate items with commas"
+                        values={draft?.skills ?? []}
+                        options={skillOptions}
+                        onToggle={(value) => toggleDraftValue('skills', value)}
+                        customValue={customSkill}
+                        onCustomValueChange={setCustomSkill}
+                        onAddCustom={() => addDraftValue('skills', customSkill)}
+                        placeholder="Add a skill"
                       />
-                      <ProfileInput
-                        label="Interests"
-                        value={draft?.interests ?? ''}
-                        onChangeText={(value) => updateDraft('interests', value)}
-                        placeholder="Separate items with commas"
+                      <ProfileChipEditor
+                        label="Agricultural career interests"
+                        values={draft?.interests ?? []}
+                        options={agriculturalInterestOptions}
+                        onToggle={(value) => toggleDraftValue('interests', value)}
+                        customValue={customInterest}
+                        onCustomValueChange={setCustomInterest}
+                        onAddCustom={() => addDraftValue('interests', customInterest)}
+                        placeholder="Add an interest"
                       />
                     </>
                   )}
@@ -507,14 +632,51 @@ export default function ProfileScreen() {
                 <ProfileRow
                   icon={<LocationIcon />}
                   title="Opportunity preferences"
-                  subtitle={profile.location || 'Add a preferred location'}
+                  subtitle={[
+                    listSummary(selections?.opportunityCategories ?? [], ''),
+                    listSummary(selections?.preferredProvinces ?? [], ''),
+                  ].filter(Boolean).join(' · ') || 'Choose categories and provinces'}
+                  editing={isEditing}
+                  onPress={() => router.push(getProfileSectionPath('opportunity-preferences') as Href)}
+                  editContent={(
+                    <>
+                      <ProfileChipEditor
+                        label="Opportunity categories"
+                        values={draft?.opportunityCategories ?? []}
+                        options={opportunityCategoryOptions.map(({ value, label }) => ({
+                          value,
+                          label,
+                        }))}
+                        onToggle={(value) => toggleDraftValue('opportunityCategories', value)}
+                      />
+                      <ProfileChipEditor
+                        label="Preferred provinces"
+                        values={draft?.preferredProvinces ?? []}
+                        options={provinceOptions}
+                        onToggle={(value) => toggleDraftValue('preferredProvinces', value)}
+                      />
+                      <ProfileInput
+                        label="Additional location details"
+                        value={draft?.location ?? ''}
+                        onChangeText={(value) => updateDraft('location', value)}
+                        placeholder="Optional town or region"
+                      />
+                    </>
+                  )}
+                />
+                <View style={styles.divider} />
+                <ProfileRow
+                  icon={<SkillsIcon />}
+                  title="Career goals"
+                  subtitle={profile.careerGoals || 'Add your agricultural career ambitions'}
                   editing={isEditing}
                   editContent={(
                     <ProfileInput
-                      label="Preferred location"
-                      value={draft?.location ?? ''}
-                      onChangeText={(value) => updateDraft('location', value)}
-                      placeholder="Preferred location"
+                      label="Career goals"
+                      value={draft?.careerGoals ?? ''}
+                      onChangeText={(value) => updateDraft('careerGoals', value)}
+                      placeholder="Describe the career you hope to build"
+                      multiline
                     />
                   )}
                 />
@@ -522,8 +684,32 @@ export default function ProfileScreen() {
                 <ProfileRow
                   icon={<BellIcon />}
                   title="Notification preferences"
-                  subtitle="View deadline and match alerts"
-                  onPress={() => router.push('/alerts')}
+                  subtitle={[
+                    profile.deadlineAlertsEnabled ? 'Deadline alerts on' : 'Deadline alerts off',
+                    profile.matchNotificationsEnabled ? 'Match alerts on' : 'Match alerts off',
+                  ].join(' · ')}
+                  editing={isEditing}
+                  onPress={() => router.push(getProfileSectionPath('notifications') as Href)}
+                  editContent={(
+                    <>
+                      <PreferenceToggle
+                        label="Deadline alerts"
+                        selected={draft?.deadlineAlertsEnabled ?? true}
+                        onPress={() => updateDraft(
+                          'deadlineAlertsEnabled',
+                          !(draft?.deadlineAlertsEnabled ?? true),
+                        )}
+                      />
+                      <PreferenceToggle
+                        label="Opportunity-match notifications"
+                        selected={draft?.matchNotificationsEnabled ?? true}
+                        onPress={() => updateDraft(
+                          'matchNotificationsEnabled',
+                          !(draft?.matchNotificationsEnabled ?? true),
+                        )}
+                      />
+                    </>
+                  )}
                 />
                 <View style={styles.divider} />
                 <ProfileRow
@@ -532,13 +718,24 @@ export default function ProfileScreen() {
                   subtitle="Update your progress and checklist"
                   onPress={() => router.push('/applications')}
                 />
+                {user.role === 'admin' ? (
+                  <>
+                    <View style={styles.divider} />
+                    <ProfileRow
+                      icon={<TrackerIcon />}
+                      title="Manage opportunities"
+                      subtitle="Create, publish, and archive listings"
+                      onPress={() => router.push('/admin-opportunities')}
+                    />
+                  </>
+                ) : null}
               </View>
 
               <View style={styles.recommendHeading}>
                 <View style={styles.recommendCopy}>
                   <Text style={styles.recommendTitle}>Recommended for You</Text>
                   <Text style={styles.recommendSubtitle}>
-                    Matched to the interests and education in your profile.
+                    Reasons show which profile details matched each listing.
                   </Text>
                 </View>
               </View>
@@ -573,6 +770,7 @@ export default function ProfileScreen() {
                     {matchReasons.length ? (
                       <Text style={styles.matchReasons}>{matchReasons.join(' · ')}</Text>
                     ) : null}
+                    <MatchEligibilityDisclaimer />
                     <OpportunityCard opportunity={{ ...opportunity, matchScore, matchReasons }} />
                   </View>
                 ))
@@ -580,9 +778,16 @@ export default function ProfileScreen() {
                 <View style={styles.recommendEmpty}>
                   <Text style={styles.recommendEmptyTitle}>Your next opportunity starts here</Text>
                   <Text style={styles.recommendStateText}>
-                    {profile.interests.length
+                    {profile.interests.length ||
+                    profile.opportunityCategories.length ||
+                    profile.skills.length ||
+                    profile.fieldOfStudy ||
+                    profile.qualification ||
+                    profile.educationLevel ||
+                    profile.preferredProvinces.length ||
+                    profile.location
                       ? 'There are no matching opportunities right now. Check back as new opportunities are added.'
-                      : 'Add your opportunity interests to help us find relevant matches.'}
+                      : 'Add education, field of study, skills, agricultural interests or preferred provinces to build relevant matches.'}
                   </Text>
                 </View>
               )}
@@ -670,6 +875,8 @@ function ProfileRow({
 
 function ProfileInput({
   label,
+  editable = true,
+  multiline = false,
   ...props
 }: {
   label: string;
@@ -677,6 +884,9 @@ function ProfileInput({
   onChangeText: (value: string) => void;
   placeholder?: string;
   autoComplete?: 'name';
+  editable?: boolean;
+  multiline?: boolean;
+  keyboardType?: 'number-pad';
 }) {
   return (
     <View style={styles.inputGroup}>
@@ -684,10 +894,122 @@ function ProfileInput({
       <TextInput
         {...props}
         accessibilityLabel={label}
+        editable={editable}
+        multiline={multiline}
+        textAlignVertical={multiline ? 'top' : 'auto'}
         placeholderTextColor={AgriColors.muted}
-        style={styles.input}
+        style={[
+          styles.input,
+          !editable && styles.readOnlyInput,
+          multiline && styles.multilineInput,
+        ]}
       />
     </View>
+  );
+}
+
+type ProfileChoice = string | { value: string; label: string };
+
+function ProfileChipEditor({
+  label,
+  values,
+  options,
+  onToggle,
+  customValue,
+  onCustomValueChange,
+  onAddCustom,
+  placeholder,
+}: {
+  label: string;
+  values: string[];
+  options: readonly ProfileChoice[];
+  onToggle: (value: string) => void;
+  customValue?: string;
+  onCustomValueChange?: (value: string) => void;
+  onAddCustom?: () => void;
+  placeholder?: string;
+}) {
+  const choices = new Map<string, string>();
+  for (const option of options) {
+    if (typeof option === 'string') choices.set(option, option);
+    else choices.set(option.value, option.label);
+  }
+  for (const value of values) {
+    if (!choices.has(value)) choices.set(value, value);
+  }
+
+  return (
+    <View style={styles.inputGroup}>
+      <Text style={styles.inputLabel}>{label}</Text>
+      <View style={styles.profileChipList}>
+        {[...choices].map(([value, choiceLabel]) => {
+          const selected = values.includes(value);
+          return (
+            <Pressable
+              key={value}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: selected }}
+              onPress={() => onToggle(value)}
+              style={({ pressed }) => [
+                styles.profileChip,
+                selected && styles.profileChipSelected,
+                pressed && styles.pressed,
+              ]}>
+              {selected ? <Text style={styles.profileChipCheck}>✓</Text> : null}
+              <Text style={[
+                styles.profileChipText,
+                selected && styles.profileChipTextSelected,
+              ]}>
+                {choiceLabel}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {onCustomValueChange && onAddCustom ? (
+        <View style={styles.customChoiceRow}>
+          <TextInput
+            accessibilityLabel={`Add ${label.toLocaleLowerCase()}`}
+            value={customValue ?? ''}
+            onChangeText={onCustomValueChange}
+            onSubmitEditing={onAddCustom}
+            returnKeyType="done"
+            placeholder={placeholder ?? `Add ${label.toLocaleLowerCase()}`}
+            placeholderTextColor={AgriColors.muted}
+            style={styles.customChoiceInput}
+          />
+          <Pressable
+            accessibilityRole="button"
+            onPress={onAddCustom}
+            style={({ pressed }) => [styles.addChoiceButton, pressed && styles.pressed]}>
+            <Text style={styles.addChoiceText}>Add</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function PreferenceToggle({
+  label,
+  selected,
+  onPress,
+}: {
+  label: string;
+  selected: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: selected }}
+      onPress={onPress}
+      style={({ pressed }) => [styles.preferenceToggle, pressed && styles.pressed]}>
+      <View style={[styles.preferenceCheckbox, selected && styles.preferenceCheckboxSelected]}>
+        {selected ? <Text style={styles.preferenceCheck}>✓</Text> : null}
+      </View>
+      <Text style={styles.preferenceLabel}>{label}</Text>
+    </Pressable>
   );
 }
 
@@ -1011,6 +1333,105 @@ const styles = StyleSheet.create({
     backgroundColor: '#FBFCFA',
     color: AgriColors.text,
     fontSize: 12,
+  },
+  readOnlyInput: {
+    backgroundColor: '#F1F4F0',
+    color: AgriColors.muted,
+  },
+  multilineInput: {
+    minHeight: 88,
+    paddingTop: 10,
+  },
+  profileChipList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  profileChip: {
+    minHeight: 32,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 16,
+    backgroundColor: AgriColors.paper,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  profileChipSelected: {
+    borderColor: '#C4DFA8',
+    backgroundColor: '#EDF5E5',
+  },
+  profileChipCheck: {
+    color: AgriColors.success,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  profileChipText: {
+    color: AgriColors.muted,
+    fontSize: 10,
+  },
+  profileChipTextSelected: {
+    color: AgriColors.forest,
+    fontWeight: '600',
+  },
+  customChoiceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  customChoiceInput: {
+    minHeight: 40,
+    flex: 1,
+    paddingHorizontal: 11,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    backgroundColor: AgriColors.paper,
+    color: AgriColors.text,
+    fontSize: 11,
+  },
+  addChoiceButton: {
+    minHeight: 40,
+    minWidth: 54,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    backgroundColor: '#EAF3DF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addChoiceText: {
+    color: AgriColors.forest,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  preferenceToggle: {
+    minHeight: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  preferenceCheckbox: {
+    width: 18,
+    height: 18,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  preferenceCheckboxSelected: {
+    borderColor: AgriColors.success,
+    backgroundColor: '#EAF3DF',
+  },
+  preferenceCheck: {
+    color: AgriColors.forest,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  preferenceLabel: {
+    color: AgriColors.text,
+    fontSize: 11,
   },
   privacyCopy: {
     paddingLeft: 44,

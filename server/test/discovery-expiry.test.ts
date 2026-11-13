@@ -30,17 +30,3 @@ test('configured scheduled sources retain expiry updates', async () => {
   assert.equal(updated, true);
   assert.equal(opportunityUpdateCount, 1);
 });
-
-test('manual discovery retains existing expiry updates', async () => {
-  let opportunityUpdateCount = 0;
-  const updated = await closeExpiredOpportunitiesIfConfiguredSources(
-    false,
-    undefined,
-    async () => {
-      opportunityUpdateCount += 1;
-    },
-  );
-
-  assert.equal(updated, true);
-  assert.equal(opportunityUpdateCount, 1);
-});

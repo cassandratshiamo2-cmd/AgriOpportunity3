@@ -7,6 +7,8 @@ import {
   type HtmlDiscoverySourceConfig,
   type HtmlDiscoverySourceKey,
 } from './html-discovery-sources.js';
+import { discoveryCategories } from './discovery-validation.js';
+import { requiredDiscoveryPermissionScope } from './discovery-permission.js';
 
 const sourceKeySchema = z.string().refine(
   (value): value is HtmlDiscoverySourceKey =>
@@ -14,28 +16,29 @@ const sourceKeySchema = z.string().refine(
 );
 const permissionSchema = z.object({
   basis: z.enum(['written_permission', 'open_license']),
-  scope: z.array(z.enum([
-    'collection',
-    'republication',
-    'attribution',
-    'polling',
-  ])).length(4),
+  scope: z.array(z.enum(requiredDiscoveryPermissionScope))
+    .length(requiredDiscoveryPermissionScope.length),
+  permittedContent: z.array(z.enum(discoveryCategories))
+    .min(1)
+    .max(discoveryCategories.length),
   evidenceUrl: z.string().url().refine((value) => {
     try {
-      return new URL(value).protocol === 'https:';
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password;
     } catch {
       return false;
     }
   }),
   reviewedBy: z.string().trim().min(2).max(200),
   reviewedAt: z.string().datetime({ offset: true }),
+  validFrom: z.string().datetime({ offset: true }),
   expiresAt: z.string().datetime({ offset: true }).nullable().optional(),
 }).strict().superRefine((permission, context) => {
-  if (new Set(permission.scope).size !== 4) {
+  if (new Set(permission.scope).size !== requiredDiscoveryPermissionScope.length) {
     context.addIssue({
       code: 'custom',
       path: ['scope'],
-      message: 'Permission scope must include collection, republication, attribution, and polling.',
+      message: 'Permission must separately include access, extraction, storage, republication, attribution, and polling.',
     });
   }
 });
@@ -152,6 +155,10 @@ export function parseDeploymentDiscoveryConfig(
   const invalidPermissionDate = [...parsed.data.sources, ...parsed.data.feedSources].some(({ permission }) =>
     permission !== undefined &&
     (Date.parse(permission.reviewedAt) > now.getTime() ||
+      Date.parse(permission.validFrom) > now.getTime() ||
+      (permission.expiresAt !== undefined &&
+        permission.expiresAt !== null &&
+        Date.parse(permission.validFrom) >= Date.parse(permission.expiresAt)) ||
       Boolean(permission.expiresAt && Date.parse(permission.expiresAt) <= now.getTime())),
   );
   if (invalidPermissionDate) {

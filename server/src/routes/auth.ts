@@ -5,6 +5,7 @@ import { rateLimit } from 'express-rate-limit';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { env } from '../config/env.js';
 import { getDatabase } from '../db/client.js';
 import { profiles, revokedTokens, userSessions, users } from '../db/schema/index.js';
 import { createAuthenticate } from '../middleware/authenticate.js';
@@ -36,6 +37,7 @@ export interface AuthRepository {
       privacyConsentAt: Date;
       privacyNoticeVersion: string;
       refreshTokenHash?: string;
+      role?: SafeUser['role'];
     },
   ): Promise<SafeUser>;
   findUserByEmail(email: string): Promise<AuthUser | undefined>;
@@ -59,7 +61,11 @@ export interface AuthRepository {
 type LoginFailureStage =
   | 'database_lookup'
   | 'password_verification'
-  | 'access_token_creation';
+  | 'access_token_creation'
+  | 'web_database_lookup'
+  | 'web_password_verification'
+  | 'web_access_token_creation'
+  | 'web_session_cookie';
 
 type LoginFailureDiagnostic = {
   stage: LoginFailureStage;
@@ -73,6 +79,26 @@ type LoginFailureDiagnostic = {
 };
 
 type LoginDiagnosticLogger = (diagnostic: LoginFailureDiagnostic) => void;
+
+export type AdminRegistrationAuditEvent = {
+  requestId: string;
+  occurredAt: string;
+  outcome:
+    | 'disabled'
+    | 'invalid_input'
+    | 'rate_limited'
+    | 'created'
+    | 'duplicate_email'
+    | 'failed';
+  userId?: string;
+};
+
+type AdminRegistrationAuditLogger = (event: AdminRegistrationAuditEvent) => void;
+
+export type AuthRouterOptions = {
+  allowPublicAdminRegistration?: boolean;
+  adminRegistrationAuditLogger?: AdminRegistrationAuditLogger;
+};
 
 const safeErrorNames = new Set([
   'AggregateError',
@@ -161,6 +187,24 @@ function logLoginFailure(diagnostic: LoginFailureDiagnostic): void {
   console.error('Login request failed.', diagnostic);
 }
 
+function logAdminRegistrationAudit(event: AdminRegistrationAuditEvent): void {
+  console.info('Administrator registration audit event.', event);
+}
+
+function createAdminRegistrationAudit(
+  response: Response,
+  logger: AdminRegistrationAuditLogger,
+): (outcome: AdminRegistrationAuditEvent['outcome'], userId?: string) => void {
+  const requestId = randomUUID();
+  response.setHeader('x-request-id', requestId);
+  return (outcome, userId) => logger({
+    requestId,
+    occurredAt: new Date().toISOString(),
+    outcome,
+    ...(userId ? { userId } : {}),
+  });
+}
+
 const registrationSchema = z
   .object({
     fullName: z.string().trim().min(2).max(200),
@@ -226,6 +270,7 @@ const databaseAuthRepository: AuthRepository = {
         .values({
           email,
           passwordHash,
+          role: profile.role ?? 'user',
           privacyConsent: true,
           privacyConsentAt: profile.privacyConsentAt,
           privacyNoticeVersion: profile.privacyNoticeVersion,
@@ -336,6 +381,7 @@ function createRouteLimiter(
   windowMs: number,
   limit: number,
   message: string,
+  handler?: RequestHandler,
 ): RequestHandler {
   return rateLimit({
     windowMs,
@@ -343,6 +389,7 @@ function createRouteLimiter(
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     message: { error: message },
+    ...(handler ? { handler } : {}),
   });
 }
 
@@ -350,8 +397,13 @@ export function createAuthRouter(
   repository: AuthRepository = databaseAuthRepository,
   diagnosticLogger: LoginDiagnosticLogger = logLoginFailure,
   tokenCreator: typeof createAccessToken = createAccessToken,
+  options: AuthRouterOptions = {},
 ): Router {
   const router = Router();
+  const allowPublicAdminRegistration =
+    options.allowPublicAdminRegistration ?? env.publicAdminRegistrationEnabled;
+  const adminRegistrationAuditLogger =
+    options.adminRegistrationAuditLogger ?? logAdminRegistrationAudit;
   const authenticate = createAuthenticate(
     repository.findUserById,
     repository.isTokenRevoked,
@@ -362,15 +414,75 @@ export function createAuthRouter(
     5,
     'Too many registration attempts. Please try again later.',
   );
+  const adminRegistrationLimiter = createRouteLimiter(
+    60 * 60 * 1000,
+    5,
+    'Too many administrator registration attempts. Please try again later.',
+    (_request, response) => {
+      const audit = createAdminRegistrationAudit(response, adminRegistrationAuditLogger);
+      audit('rate_limited');
+      response.status(429).json({
+        error: 'Too many administrator registration attempts. Please try again later.',
+      });
+    },
+  );
   const loginLimiter = createRouteLimiter(
     15 * 60 * 1000,
     10,
     'Too many sign-in attempts. Please try again later.',
   );
 
-  router.post('/register', registrationLimiter, async (request, response, next) => {
+  const registerMobileAccount: RequestHandler = async (request, response, next) => {
+      const input = parseBody(registrationSchema, request.body);
+      if (!input.success) {
+        response.status(400).json({
+          error: 'Enter your name, a valid email, a password of at least 12 characters, and accept the Privacy Notice.',
+        });
+        return;
+      }
+
+      const email = input.data.email.toLowerCase();
+
+      try {
+        const passwordHash = await hashPassword(input.data.password);
+        const refreshToken = createRefreshToken();
+        const user = await repository.createUser(email, passwordHash, {
+          fullName: input.data.fullName,
+          privacyConsentAt: new Date(),
+          privacyNoticeVersion: 'agrio-privacy-v1',
+          refreshTokenHash: hashRefreshToken(refreshToken),
+          role: 'user',
+        });
+        const accessToken = await createAccessToken(user);
+        response.status(201).json({ user, accessToken, refreshToken });
+      } catch (error: unknown) {
+        if (isUniqueViolation(error)) {
+          response.status(409).json({ error: 'An account with this email already exists.' });
+          return;
+        }
+
+        next(error);
+      }
+    };
+
+  router.post('/register', registrationLimiter, registerMobileAccount);
+
+  router.get('/admin-registration-status', (_request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.status(200).json({ enabled: allowPublicAdminRegistration });
+  });
+
+  const registerMobileAdministrator: RequestHandler = async (request, response, next) => {
+    const audit = createAdminRegistrationAudit(response, adminRegistrationAuditLogger);
+    if (!allowPublicAdminRegistration) {
+      audit('disabled');
+      response.status(404).json({ error: 'Administrator registration is disabled.' });
+      return;
+    }
+
     const input = parseBody(registrationSchema, request.body);
     if (!input.success) {
+      audit('invalid_input');
       response.status(400).json({
         error: 'Enter your name, a valid email, a password of at least 12 characters, and accept the Privacy Notice.',
       });
@@ -378,6 +490,7 @@ export function createAuthRouter(
     }
 
     const email = input.data.email.toLowerCase();
+    let createdUserId: string | undefined;
 
     try {
       const passwordHash = await hashPassword(input.data.password);
@@ -387,18 +500,29 @@ export function createAuthRouter(
         privacyConsentAt: new Date(),
         privacyNoticeVersion: 'agrio-privacy-v1',
         refreshTokenHash: hashRefreshToken(refreshToken),
+        role: 'admin',
       });
-      const accessToken = await createAccessToken(user);
+      createdUserId = user.id;
+      if (user.role !== 'admin') {
+        throw new Error('Administrator registration did not return an administrator account.');
+      }
+
+      const accessToken = await tokenCreator(user);
+      audit('created', user.id);
       response.status(201).json({ user, accessToken, refreshToken });
     } catch (error: unknown) {
       if (isUniqueViolation(error)) {
+        audit('duplicate_email');
         response.status(409).json({ error: 'An account with this email already exists.' });
         return;
       }
 
+      audit('failed', createdUserId);
       next(error);
     }
-  });
+  };
+
+  router.post('/admin/register', adminRegistrationLimiter, registerMobileAdministrator);
 
   router.post('/login', loginLimiter, async (request, response, next) => {
     const input = parseBody(loginSchema, request.body);
@@ -451,11 +575,7 @@ export function createAuthRouter(
     }
   });
 
-  router.post(
-    '/web/register',
-    requireWebProtection,
-    registrationLimiter,
-    async (request, response, next) => {
+  const registerWebAccount: RequestHandler = async (request, response, next) => {
       const input = parseBody(webRegistrationSchema, request.body);
       if (!input.success) {
         response.status(400).json({ error: 'A valid email and password are required.' });
@@ -471,6 +591,7 @@ export function createAuthRouter(
           fullName: input.data.fullName,
           privacyConsentAt: new Date(),
           privacyNoticeVersion: 'agrio-privacy-v1',
+          role: 'user',
         });
         const accessToken = await tokenCreator(
           user,
@@ -488,7 +609,72 @@ export function createAuthRouter(
 
         next(error);
       }
-    },
+    };
+
+  router.post(
+    '/web/register',
+    requireWebProtection,
+    registrationLimiter,
+    registerWebAccount,
+  );
+
+  const registerWebAdministrator: RequestHandler = async (request, response, next) => {
+    const audit = createAdminRegistrationAudit(response, adminRegistrationAuditLogger);
+    if (!allowPublicAdminRegistration) {
+      audit('disabled');
+      response.status(404).json({ error: 'Administrator registration is disabled.' });
+      return;
+    }
+
+    const input = parseBody(webRegistrationSchema, request.body);
+    if (!input.success) {
+      audit('invalid_input');
+      response.status(400).json({
+        error: 'Enter your name, a valid email, a password of at least 12 characters, and accept the Privacy Notice.',
+      });
+      return;
+    }
+
+    const email = input.data.email.toLowerCase();
+    const rememberMe = input.data.rememberMe ?? false;
+    let createdUserId: string | undefined;
+
+    try {
+      const passwordHash = await hashPassword(input.data.password);
+      const user = await repository.createUser(email, passwordHash, {
+        fullName: input.data.fullName,
+        privacyConsentAt: new Date(),
+        privacyNoticeVersion: 'agrio-privacy-v1',
+        role: 'admin',
+      });
+      createdUserId = user.id;
+      if (user.role !== 'admin') {
+        throw new Error('Administrator registration did not return an administrator account.');
+      }
+
+      const accessToken = await tokenCreator(user, getWebSessionTtl(rememberMe));
+      setWebSessionCookie(response, accessToken, rememberMe);
+      audit('created', user.id);
+      response.status(201).json({ user });
+    } catch (error: unknown) {
+      if (isUniqueViolation(error)) {
+        audit('duplicate_email');
+        response.status(409).json({
+          error: 'An account with this email already exists.',
+        });
+        return;
+      }
+
+      audit('failed', createdUserId);
+      next(error);
+    }
+  };
+
+  router.post(
+    '/web/admin/register',
+    requireWebProtection,
+    adminRegistrationLimiter,
+    registerWebAdministrator,
   );
 
   router.post(
@@ -502,11 +688,16 @@ export function createAuthRouter(
         return;
       }
 
+      const correlationId = randomUUID();
+      response.setHeader('x-request-id', correlationId);
+      response.locals.requestId = correlationId;
+      let stage: LoginFailureStage = 'web_database_lookup';
       try {
         const user = await repository.findUserByEmail(
           input.data.email.toLowerCase(),
         );
 
+        stage = 'web_password_verification';
         if (
           !user ||
           !user.passwordHash ||
@@ -518,13 +709,25 @@ export function createAuthRouter(
 
         const { passwordHash: _passwordHash, ...safeUser } = user;
         const rememberMe = input.data.rememberMe ?? false;
+        stage = 'web_access_token_creation';
         const accessToken = await tokenCreator(
           safeUser,
           getWebSessionTtl(rememberMe),
         );
+        stage = 'web_session_cookie';
         setWebSessionCookie(response, accessToken, rememberMe);
         response.status(200).json({ user: safeUser });
       } catch (error: unknown) {
+        response.locals.loginFailureStage = stage;
+        const errorCode = getSafeErrorCode(error);
+        const causes = getSafeErrorCauses(error);
+        diagnosticLogger({
+          stage,
+          correlationId,
+          errorName: getSafeErrorName(error),
+          ...(errorCode ? { errorCode } : {}),
+          ...(causes ? { causes } : {}),
+        });
         next(error);
       }
     },

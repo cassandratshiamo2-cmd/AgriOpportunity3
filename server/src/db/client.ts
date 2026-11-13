@@ -15,7 +15,7 @@ export function getDatabase(): NodePgDatabase<typeof schema> {
       ssl: { rejectUnauthorized: true },
       max: 10,
       idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 5_000,
+      connectionTimeoutMillis: 15_000,
     });
     database = drizzle(pool, { schema });
   }

@@ -22,6 +22,7 @@ import {
 } from '@/data/career-paths';
 import { useAuth } from '@/services/auth-context';
 import { apiRequest, authenticatedApiRequest } from '@/services/api';
+import { MatchEligibilityDisclaimer } from '@/components/opportunity-card';
 import { navigateBackOrFallback } from '@/services/navigation-history';
 import {
   getOpportunityDetailsRoute,
@@ -784,12 +785,15 @@ function MilestoneOpportunities({
                 </Text>
               ) : null}
               {opportunity.matchScore !== undefined ? (
-                <Text style={styles.matchInformation}>
-                  {opportunity.matchScore}% profile match
-                  {opportunity.matchReasons?.[0]
-                    ? ` · ${opportunity.matchReasons[0]}`
-                    : ''}
-                </Text>
+                <>
+                  <Text style={styles.matchInformation}>
+                    {opportunity.matchScore}% profile match
+                    {opportunity.matchReasons?.[0]
+                      ? ` · ${opportunity.matchReasons[0]}`
+                      : ''}
+                  </Text>
+                  <MatchEligibilityDisclaimer />
+                </>
               ) : null}
               <Text style={styles.openDetails}>View opportunity details  ›</Text>
             </Pressable>

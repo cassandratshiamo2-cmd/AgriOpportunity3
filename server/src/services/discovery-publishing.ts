@@ -2,6 +2,10 @@ import type {
   opportunityDiscoveryCandidates,
   opportunitySources,
 } from '../db/schema/index.js';
+import {
+  assessDiscoveryPermission,
+  isContentWithinDiscoveryPermission,
+} from './discovery-permission.js';
 import { getHtmlDiscoverySource, isAllowlistedAdvertUrl } from './html-discovery-sources.js';
 import {
   discoveryCategories,
@@ -13,7 +17,16 @@ import {
 type Candidate = typeof opportunityDiscoveryCandidates.$inferSelect;
 type Source = Pick<
   typeof opportunitySources.$inferSelect,
-  'name' | 'baseUrl' | 'sourceType' | 'enabled' | 'accessApproved'
+  | 'name'
+  | 'baseUrl'
+  | 'sourceType'
+  | 'enabled'
+  | 'paused'
+  | 'accessApproved'
+  | 'termsUrl'
+  | 'permissionExpiresAt'
+  | 'permissionScope'
+  | 'accessNotes'
 >;
 
 export function getAutomaticPublicationErrors(
@@ -23,8 +36,10 @@ export function getAutomaticPublicationErrors(
 ): string[] {
   const errors: string[] = [];
 
-  if (!source.enabled || !source.accessApproved) {
-    errors.push('Source must be enabled and access-approved.');
+  const permission = assessDiscoveryPermission(source, today);
+  if (!permission.allowed) errors.push(permission.reason ?? 'Current source permission is invalid.');
+  if (!isContentWithinDiscoveryPermission(permission, candidate.category)) {
+    errors.push('Current source permission does not cover this opportunity content.');
   }
   if (source.sourceType !== 'html' || !getHtmlDiscoverySource(source.baseUrl)) {
     errors.push('Source must use a supported official HTML adapter.');

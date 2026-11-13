@@ -1,5 +1,5 @@
 import { and, desc, eq, ne, or, sql } from 'drizzle-orm';
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 
 import { getDatabase } from '../db/client.js';
@@ -27,6 +27,10 @@ import {
 } from '../services/discovery-validation.js';
 import { startManualDiscoveryRun } from '../services/opportunity-discovery-service.js';
 import { assessOpportunityCandidate } from '../services/demo-opportunity-assessment.js';
+import {
+  assessDiscoveryPermission,
+  isContentWithinDiscoveryPermission,
+} from '../services/discovery-permission.js';
 import { getAuthenticatedUserId, parseInteger } from './route-utils.js';
 
 const router = Router();
@@ -73,6 +77,7 @@ router.get('/sources', async (_request, response) => {
       .limit(1);
     return {
       ...toDiscoverySourceResponse(source),
+      permissionAssessment: assessDiscoveryPermission(source),
       lastSuccessfulDiscoveryAt: lastSuccess?.discoveredAt ?? null,
       lastFailureAt: lastFailure?.failedAt ?? null,
       lastError: latestRun?.errorSummary ?? null,
@@ -100,6 +105,22 @@ router.post('/sources', async (request, response) => {
     response.status(400).json({ error: 'Confirm permitted source access before enabling it.' });
     return;
   }
+  if (input.data.accessApproved) {
+    const permission = assessDiscoveryPermission({
+      baseUrl: canonicalizeUrl(input.data.baseUrl),
+      enabled: input.data.enabled ?? false,
+      paused: input.data.paused ?? false,
+      accessApproved: input.data.accessApproved,
+      termsUrl: input.data.termsUrl ?? null,
+      permissionExpiresAt: input.data.permissionExpiresAt ?? null,
+      permissionScope: input.data.permissionScope ?? [],
+      accessNotes: input.data.accessNotes ?? null,
+    }, new Date(), { requireEnabled: false });
+    if (!permission.allowed) {
+      response.status(400).json({ error: permission.reason });
+      return;
+    }
+  }
   const [source] = await getDatabase()
     .insert(opportunitySources)
     .values({
@@ -122,11 +143,7 @@ router.patch('/sources/:id', async (request, response) => {
   }
   const database = getDatabase();
   const [existing] = await database
-    .select({
-      baseUrl: opportunitySources.baseUrl,
-      enabled: opportunitySources.enabled,
-      accessApproved: opportunitySources.accessApproved,
-    })
+    .select()
     .from(opportunitySources)
     .where(eq(opportunitySources.id, id.data))
     .limit(1);
@@ -144,9 +161,32 @@ router.patch('/sources/:id', async (request, response) => {
   const enabled = baseUrlChanged
     ? input.data.enabled === true && accessApproved
     : input.data.enabled ?? (input.data.accessApproved === false ? false : existing.enabled);
+  if (baseUrlChanged && accessApproved &&
+      (!input.data.termsUrl || !input.data.accessNotes || !input.data.permissionScope)) {
+    response.status(400).json({
+      error: 'Changing a source URL requires new permission evidence and scope details.',
+    });
+    return;
+  }
   if (enabled && !accessApproved) {
     response.status(400).json({ error: 'Confirm permitted source access before enabling it.' });
     return;
+  }
+  const mergedPermission = {
+    ...existing,
+    ...input.data,
+    baseUrl: normalizedBaseUrl,
+    accessApproved,
+    enabled,
+  };
+  if (accessApproved) {
+    const permission = assessDiscoveryPermission(mergedPermission, new Date(), {
+      requireEnabled: false,
+    });
+    if (!permission.allowed) {
+      response.status(400).json({ error: permission.reason });
+      return;
+    }
   }
   const [source] = await database
     .update(opportunitySources)
@@ -196,11 +236,20 @@ router.get('/candidates', async (request, response) => {
       .select({
         candidate: opportunityDiscoveryCandidates,
         source: opportunitySources,
+        linkedOpportunity: {
+          id: opportunities.id,
+          title: opportunities.title,
+          status: opportunities.status,
+        },
       })
       .from(opportunityDiscoveryCandidates)
       .innerJoin(
         opportunitySources,
         eq(opportunityDiscoveryCandidates.sourceId, opportunitySources.id),
+      )
+      .leftJoin(
+        opportunities,
+        eq(opportunityDiscoveryCandidates.opportunityId, opportunities.id),
       )
       .where(where)
       .orderBy(desc(opportunityDiscoveryCandidates.createdAt))
@@ -212,14 +261,27 @@ router.get('/candidates', async (request, response) => {
       .where(where),
   ]);
   response.json({
-    items: items.map(({ candidate, source }) => ({
-      candidate,
-      source: toDiscoverySourceResponse(source),
-      assessment: assessOpportunityCandidate(
+    items: items.map(({ candidate, source, linkedOpportunity }) => {
+      const permissionAssessment = assessDiscoveryPermission(source);
+      return {
         candidate,
-        candidate.status === 'duplicate' ? ['Existing candidate or opportunity match'] : [],
-      ),
-    })),
+        source: {
+          ...toDiscoverySourceResponse(source),
+          permissionAssessment: {
+            ...permissionAssessment,
+            contentAllowed: isContentWithinDiscoveryPermission(
+              permissionAssessment,
+              candidate.category,
+            ),
+          },
+        },
+        linkedOpportunity,
+        assessment: assessOpportunityCandidate(
+          candidate,
+          candidate.status === 'duplicate' ? ['Existing candidate or opportunity match'] : [],
+        ),
+      };
+    }),
     page,
     pageSize,
     total,
@@ -297,7 +359,19 @@ router.post('/candidates/:id/request-changes', async (request, response) => {
   response.json({ candidate });
 });
 
-router.post('/candidates/:id/approve', async (request, response) => {
+type CandidateApprovalHandlerDependencies = {
+  getDatabase?: typeof getDatabase;
+  notifyPublished?: typeof recordNewOpportunityNotifications;
+};
+
+export async function handleCandidateApproval(
+  request: Request,
+  response: Response,
+  dependencies: CandidateApprovalHandlerDependencies = {},
+): Promise<void> {
+  const database = dependencies.getDatabase ?? getDatabase;
+  const notifyPublished = dependencies.notifyPublished ?? recordNewOpportunityNotifications;
+
   const userId = getAuthenticatedUserId(request, response);
   if (!userId) return;
   const id = z.string().uuid().safeParse(request.params.id);
@@ -306,7 +380,7 @@ router.post('/candidates/:id/approve', async (request, response) => {
     return;
   }
 
-  const result = await getDatabase().transaction(async (transaction) => {
+  const result = await database().transaction(async (transaction) => {
     const [candidate] = await transaction
       .select()
       .from(opportunityDiscoveryCandidates)
@@ -316,21 +390,27 @@ router.post('/candidates/:id/approve', async (request, response) => {
     if (!candidate || candidate.status !== 'pending_review') {
       return { kind: 'not-found' as const };
     }
+    if (candidate.sourceWithdrawn) {
+      return { kind: 'source-withdrawn' as const };
+    }
     const [source] = await transaction
-      .select({
-        name: opportunitySources.name,
-        baseUrl: opportunitySources.baseUrl,
-        sourceType: opportunitySources.sourceType,
-        accessApproved: opportunitySources.accessApproved,
-      })
+      .select()
       .from(opportunitySources)
       .where(eq(opportunitySources.id, candidate.sourceId))
+      .for('update')
       .limit(1);
     if (!source) return { kind: 'not-found' as const };
-    if (!source.accessApproved) {
+    const permission = assessDiscoveryPermission(source);
+    if (!permission.allowed) {
       return {
         kind: 'source-unverified' as const,
-        message: 'Source access must be reviewed and approved before publishing.',
+        message: permission.reason ?? 'Current source permission does not permit publication.',
+      };
+    }
+    if (!isContentWithinDiscoveryPermission(permission, candidate.category)) {
+      return {
+        kind: 'source-unverified' as const,
+        message: 'The current source permission does not cover this opportunity content.',
       };
     }
     if (
@@ -459,6 +539,12 @@ router.post('/candidates/:id/approve', async (request, response) => {
     response.status(404).json({ error: 'Pending discovery candidate not found.' });
     return;
   }
+  if (result.kind === 'source-withdrawn') {
+    response.status(409).json({
+      error: 'A withdrawn source cannot be approved.',
+    });
+    return;
+  }
   if (result.kind === 'invalid') {
     response.status(400).json({
       error: 'Candidate does not meet verification requirements.',
@@ -478,12 +564,15 @@ router.post('/candidates/:id/approve', async (request, response) => {
     return;
   }
 
-  await recordNewOpportunityNotifications(result.opportunity);
+  await notifyPublished(result.opportunity);
   response.status(201).json({
     candidate: result.candidate,
     opportunity: result.opportunity,
   });
-});
+}
+
+router.post('/candidates/:id/approve', (request, response) =>
+  handleCandidateApproval(request, response));
 
 router.post('/candidates/:id/reject', async (request, response) => {
   const userId = getAuthenticatedUserId(request, response);

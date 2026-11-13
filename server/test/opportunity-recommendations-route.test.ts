@@ -21,11 +21,20 @@ const profile: Profile = {
   userId,
   fullName: 'Test Learner',
   educationLevel: 'Diploma',
+  qualification: null,
   institution: 'Agricultural College',
   fieldOfStudy: 'Agriculture',
+  studyStatus: null,
+  yearOfStudy: null,
+  expectedGraduationYear: null,
   interests: ['Bursary'],
+  opportunityCategories: [],
   skills: ['Crop production'],
   location: 'Gauteng',
+  preferredProvinces: [],
+  careerGoals: null,
+  deadlineAlertsEnabled: true,
+  matchNotificationsEnabled: true,
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
   updatedAt: new Date('2026-01-01T00:00:00.000Z'),
 };
@@ -132,10 +141,17 @@ test('recommended route preserves the positive-only default and supports paged a
   const defaultBody = await defaultResponse.json() as {
     items: { opportunity: Opportunity; matchScore: number; matchReasons: string[] }[];
     total: number;
+    note: string;
   };
+  assert.deepEqual(Object.keys(defaultBody).sort(), ['items', 'note', 'total']);
   assert.equal(defaultBody.total, 1);
   assert.equal(defaultBody.items[0]?.opportunity.id, matched.id);
+  assert.equal(typeof defaultBody.items[0]?.matchScore, 'number');
   assert.ok((defaultBody.items[0]?.matchReasons.length ?? 0) > 0);
+  assert.equal(
+    defaultBody.note,
+    'Matching signals are not an eligibility determination. Review each listing requirements.',
+  );
 
   const allResponse = await fetch(`${url}?includeUnmatched=true&page=2&pageSize=1`);
   assert.equal(allResponse.status, 200);
@@ -144,13 +160,16 @@ test('recommended route preserves the positive-only default and supports paged a
     total: number;
     page: number;
     pageSize: number;
+    note: string;
   };
+  assert.deepEqual(Object.keys(allBody).sort(), ['items', 'note', 'page', 'pageSize', 'total']);
   assert.equal(allBody.total, 2);
   assert.equal(allBody.page, 2);
   assert.equal(allBody.pageSize, 1);
   assert.equal(allBody.items[0]?.opportunity.id, unmatched.id);
   assert.equal(allBody.items[0]?.matchScore, 0);
   assert.deepEqual(allBody.items[0]?.matchReasons, []);
+  assert.equal(allBody.note, defaultBody.note);
   assert.equal(listCalls, 2);
 });
 

@@ -1,6 +1,15 @@
 import { z } from 'zod';
 import { getHtmlDiscoverySource } from './html-discovery-sources.js';
 
+const requiredPermissionScope = [
+  'access',
+  'extraction',
+  'storage',
+  'republication',
+  'attribution',
+  'polling',
+] as const;
+
 export const discoveryCategories = [
   'Bursary',
   'Internship',
@@ -65,12 +74,7 @@ export const discoverySourceInputSchema = z.object({
     .transform((value) => new Date(value))
     .nullable()
     .optional(),
-  permissionScope: z.array(z.enum([
-    'collection',
-    'republication',
-    'attribution',
-    'polling',
-  ])).optional(),
+  permissionScope: z.array(z.enum(requiredPermissionScope)).optional(),
   accessNotes: z.string().trim().max(4000).nullable().optional(),
   pollIntervalMinutes: z.number().int().min(60).max(10080).optional(),
 }).strict().superRefine((source, context) => {
@@ -86,10 +90,7 @@ export const discoverySourceInputSchema = z.object({
     (!source.termsUrl ||
       !source.accessNotes?.trim() ||
       !source.publisherName?.trim() ||
-      !source.permissionScope?.includes('collection') ||
-      !source.permissionScope.includes('republication') ||
-      !source.permissionScope.includes('attribution') ||
-      !source.permissionScope.includes('polling'))
+    !requiredPermissionScope.every((scope) => source.permissionScope?.includes(scope)))
   ) {
     context.addIssue({
       code: 'custom',
