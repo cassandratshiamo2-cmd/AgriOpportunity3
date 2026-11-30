@@ -9,6 +9,7 @@ import {
   opportunities,
 } from '../db/schema/index.js';
 import { authenticate } from '../middleware/authenticate.js';
+import { toPublicOpportunity } from '../services/opportunity-api-response.js';
 import { getAuthenticatedUserId, isValidIsoDate } from './route-utils.js';
 
 const statusSchema = z.enum([
@@ -60,7 +61,7 @@ router.get('/', async (request, response) => {
   response.json({
     items: rows.map(({ application, opportunity }) => ({
       application,
-      opportunity,
+      opportunity: toPublicOpportunity(opportunity),
       checklist: checklistByApplication.get(application.id) ?? [],
     })),
   });
@@ -136,6 +137,28 @@ router.patch('/:id', async (request, response) => {
     application,
     note: 'Tracker status is user-reported; this does not submit an external application.',
   });
+});
+
+router.delete('/:id', async (request, response) => {
+  const userId = getAuthenticatedUserId(request, response);
+  if (!userId) return;
+  const id = z.string().uuid().safeParse(request.params.id);
+  if (!id.success) {
+    response.status(400).json({ error: 'Application tracker entry is invalid.' });
+    return;
+  }
+  const [deleted] = await getDatabase()
+    .delete(applications)
+    .where(and(
+      eq(applications.id, id.data),
+      eq(applications.userId, userId),
+    ))
+    .returning({ id: applications.id });
+  if (!deleted) {
+    response.status(404).json({ error: 'Application tracker entry not found.' });
+    return;
+  }
+  response.status(204).end();
 });
 
 router.put('/:id/checklist', async (request, response) => {

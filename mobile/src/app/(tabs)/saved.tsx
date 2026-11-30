@@ -1,5 +1,5 @@
-import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -14,8 +14,6 @@ import type { Opportunity } from '@/components/opportunity-card';
 import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { authenticatedApiRequest } from '@/services/api';
-import { referenceOpportunities } from '@/data/reference-opportunities';
-import { getReferenceSavedIds, toggleReferenceSavedId } from '@/services/reference-saved-store';
 
 type SavedResponse = {
   items: { savedAt: string; opportunity: Opportunity }[];
@@ -49,33 +47,17 @@ export default function SavedOpportunitiesScreen() {
   const [reloadKey, setReloadKey] = useState(0);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
-  const [sampleSavedOwnerId, setSampleSavedOwnerId] = useState<string | null>(null);
-  const [sampleSavedIds, setSampleSavedIds] = useState<string[]>([]);
-  const ownerId = user?.id ?? 'demo';
-  const isLoading = sampleSavedOwnerId !== ownerId || Boolean(user) &&
+  const isLoading = Boolean(user) &&
     (request?.ownerId !== user?.id || request?.status !== 'ready');
   const isError = Boolean(user && request?.ownerId === user.id && request.status === 'error');
   const remoteSavedItems = user && request?.ownerId === user.id && request.status === 'ready'
     ? request.items
     : [];
-  const savedItems = [
-    ...remoteSavedItems,
-    ...(sampleSavedOwnerId === ownerId
-      ? referenceOpportunities
-          .filter((opportunity) => sampleSavedIds.includes(opportunity.id))
-          .map((opportunity) => ({ savedAt: '', opportunity }))
-      : []),
-  ];
+  const savedItems = remoteSavedItems;
   const requestError = isError ? request?.error : null;
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     let active = true;
-    void getReferenceSavedIds(ownerId).then((ids) => {
-      if (active) {
-        setSampleSavedOwnerId(ownerId);
-        setSampleSavedIds(ids);
-      }
-    });
     if (!user) {
       return () => {
         active = false;
@@ -88,7 +70,7 @@ export default function SavedOpportunitiesScreen() {
           setRequest({
             ownerId: user.id,
             status: 'ready',
-            items,
+            items: [...new Map(items.map((item) => [item.opportunity.id, item])).values()],
           });
         }
       })
@@ -110,25 +92,9 @@ export default function SavedOpportunitiesScreen() {
     return () => {
       active = false;
     };
-  }, [ownerId, reloadKey, user]);
+  }, [reloadKey, user]));
 
   async function removeSaved(opportunity: Opportunity) {
-    if (opportunity.isSample) {
-      setRemovingId(opportunity.id);
-      setRemoveError(null);
-      try {
-        const ids = await toggleReferenceSavedId(ownerId, opportunity.id);
-        setSampleSavedOwnerId(ownerId);
-        setSampleSavedIds(ids);
-      } catch (error) {
-        setRemoveError(
-          error instanceof Error ? error.message : 'Unable to remove the sample listing.',
-        );
-      } finally {
-        setRemovingId(null);
-      }
-      return;
-    }
     if (!user) return;
     setRemovingId(opportunity.id);
     setRemoveError(null);
@@ -170,7 +136,7 @@ export default function SavedOpportunitiesScreen() {
               ? 'Loading saved opportunities…'
               : user
                 ? `${savedItems.length} ${savedItems.length === 1 ? 'opportunity' : 'opportunities'} saved`
-                : `${savedItems.length} sample ${savedItems.length === 1 ? 'listing' : 'listings'} saved on this device`}
+                : 'Sign in to view your saved opportunities'}
           </Text>
         </View>
 
@@ -178,6 +144,22 @@ export default function SavedOpportunitiesScreen() {
           <View style={styles.centeredState}>
             <ActivityIndicator color={AgriColors.success} />
             <Text style={styles.stateText}>Loading your saved opportunities…</Text>
+          </View>
+        ) : !user ? (
+          <View style={styles.centeredState}>
+            <View style={styles.emptyIconBox}>
+              <BookmarkIcon />
+            </View>
+            <Text style={styles.emptyTitle}>Sign in to view saved opportunities</Text>
+            <Text style={styles.emptyMessage}>
+              Opportunities saved to your account will appear here.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/login')}
+              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
+              <Text style={styles.primaryButtonText}>Sign in</Text>
+            </Pressable>
           </View>
         ) : isError && savedItems.length === 0 ? (
           <View style={styles.centeredState}>
@@ -258,9 +240,6 @@ function SavedOpportunityCard({
         </View>
         <View style={styles.cardCopy}>
           <Text style={styles.category}>{opportunity.category.toUpperCase()}</Text>
-          {opportunity.isSample ? (
-            <Text style={styles.sampleLabel}>SAMPLE / REFERENCE</Text>
-          ) : null}
           <Text numberOfLines={2} style={styles.cardTitle}>{opportunity.title}</Text>
           <Text numberOfLines={1} style={styles.organisation}>{opportunity.organisation}</Text>
           <Text numberOfLines={1} style={styles.location}>{opportunity.location}</Text>
@@ -268,7 +247,7 @@ function SavedOpportunityCard({
       </Pressable>
       <View style={styles.cardFooter}>
         <Text style={styles.closingDate}>
-          {opportunity.isSample ? 'Unverified sample date:' : 'Closes'}
+          Closes
           {' '}{formatClosingDate(opportunity.closingDate)}
         </Text>
         <Pressable
@@ -332,17 +311,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 1,
     justifyContent: 'center',
-    backgroundColor: AgriColors.paper,
+    backgroundColor: AgriColors.burgundy,
   },
   title: {
-    color: AgriColors.text,
+    color: AgriColors.sand,
     fontSize: 17,
     lineHeight: 21,
     fontWeight: '700',
   },
   subtitle: {
     marginTop: 1,
-    color: AgriColors.muted,
+    color: AgriColors.sand,
     fontSize: 9,
     lineHeight: 13,
   },
@@ -360,7 +339,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#ECF4DE',
+    backgroundColor: '#EAF3F5',
   },
   bookmarkIcon: {
     width: 16,
@@ -388,8 +367,8 @@ const styles = StyleSheet.create({
     maxWidth: 230,
     marginTop: 7,
     color: AgriColors.muted,
-    fontSize: 8,
-    lineHeight: 12,
+    fontSize: 9,
+    lineHeight: 14,
     textAlign: 'center',
   },
   stateText: {
@@ -437,9 +416,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingTop: 10,
     borderRadius: 13,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
     backgroundColor: AgriColors.paper,
-    shadowColor: '#183B2D',
-    shadowOpacity: 0.045,
+    shadowColor: '#172024',
+    shadowOpacity: 0.14,
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 2 },
     elevation: 1,
@@ -456,7 +437,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#E1F0DE',
+    backgroundColor: AgriColors.sand,
   },
   cardCopy: {
     flex: 1,
@@ -464,33 +445,26 @@ const styles = StyleSheet.create({
   },
   category: {
     color: AgriColors.success,
-    fontSize: 7,
+    fontSize: 9,
     fontWeight: '700',
     letterSpacing: 0.7,
-  },
-  sampleLabel: {
-    marginTop: 3,
-    color: '#93652D',
-    fontSize: 6,
-    fontWeight: '800',
-    letterSpacing: 0.3,
   },
   cardTitle: {
     marginTop: 3,
     color: AgriColors.text,
-    fontSize: 11,
+    fontSize: 12,
     lineHeight: 14,
     fontWeight: '700',
   },
   organisation: {
     marginTop: 3,
     color: AgriColors.muted,
-    fontSize: 8,
+    fontSize: 9,
   },
   location: {
     marginTop: 3,
     color: AgriColors.muted,
-    fontSize: 8,
+    fontSize: 9,
   },
   cardFooter: {
     minHeight: 31,
@@ -502,9 +476,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   closingDate: {
-    color: '#9C671D',
-    fontSize: 8,
-    fontWeight: '600',
+    color: AgriColors.darkBrown,
+    fontSize: 9,
+    fontWeight: '800',
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: 7,
+    overflow: 'hidden',
+    backgroundColor: AgriColors.harvest,
   },
   removeButton: {
     minWidth: 48,
@@ -514,12 +493,12 @@ const styles = StyleSheet.create({
   },
   removeButtonText: {
     color: AgriColors.success,
-    fontSize: 8,
+    fontSize: 9,
     fontWeight: '700',
   },
   removeError: {
     marginBottom: 8,
-    color: '#A33B32',
+    color: '#172024',
     fontSize: 10,
   },
   graduationIcon: {

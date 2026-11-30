@@ -88,7 +88,6 @@ export function createProfileSectionDraft(
     profile.interests,
     profile.opportunityCategories,
     profile.preferredProvinces,
-    profile.location,
   );
   return {
     fullName: profile.fullName,
@@ -122,6 +121,33 @@ export function resetProfileSectionDraft(
   };
 }
 
+function areDraftValuesEqual(
+  left: ProfileSectionDraft[keyof ProfileSectionDraft],
+  right: ProfileSectionDraft[keyof ProfileSectionDraft],
+): boolean {
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return JSON.stringify(left) === JSON.stringify(right);
+  }
+  return left === right;
+}
+
+export function reconcileProfileSectionDraft(
+  profile: EditableProfile,
+  activeDraft?: ProfileSectionDraft,
+  previousSavedDraft?: ProfileSectionDraft,
+): { draft: ProfileSectionDraft; savedDraft: ProfileSectionDraft } {
+  const savedDraft = createProfileSectionDraft(profile);
+  const draft = resetProfileSectionDraft(savedDraft);
+  if (!activeDraft || !previousSavedDraft) return { draft, savedDraft };
+
+  for (const key of Object.keys(savedDraft) as (keyof ProfileSectionDraft)[]) {
+    if (!areDraftValuesEqual(activeDraft[key], previousSavedDraft[key])) {
+      Object.assign(draft, { [key]: activeDraft[key] });
+    }
+  }
+  return { draft: resetProfileSectionDraft(draft), savedDraft };
+}
+
 function validateStringList(
   label: string,
   values: string[],
@@ -144,7 +170,10 @@ export function validateProfileSectionDraft(
     if (draft.fullName.trim().length < 2) {
       return 'Enter your full name (at least 2 characters).';
     }
-    if (draft.fullName.trim().length > 200 || draft.location.trim().length > 200) {
+    if (
+      draft.fullName.trim().length > 200 ||
+      draft.location.trim().length > 200
+    ) {
       return 'Your name and location must each be 200 characters or fewer.';
     }
   }

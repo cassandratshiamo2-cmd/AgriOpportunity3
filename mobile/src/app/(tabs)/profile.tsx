@@ -13,7 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AgriColors } from '@/constants/agrio-design';
 import {
-  MatchEligibilityDisclaimer,
+  MatchDisclaimer,
   OpportunityCard,
   type Opportunity,
 } from '@/components/opportunity-card';
@@ -85,7 +85,6 @@ function toDraft(profile: Profile): ProfileDraft {
     profile.interests,
     profile.opportunityCategories,
     profile.preferredProvinces,
-    profile.location,
   );
   return {
     fullName: profile.fullName,
@@ -230,7 +229,6 @@ export default function ProfileScreen() {
         profile.interests,
         profile.opportunityCategories,
         profile.preferredProvinces,
-        profile.location,
       )
     : null;
   const currentRecommendationState: RecommendationState = !user
@@ -483,9 +481,9 @@ export default function ProfileScreen() {
                   <View style={styles.personInfo}>
                     <Text style={styles.profileName}>{name || 'Your name'}</Text>
                     <Text style={styles.profileCaption}>{user.email}</Text>
-                    {selections?.preferredProvinces.length ? (
+                    {profile.location ? (
                       <Text style={styles.profileLocation}>
-                        {selections.preferredProvinces.join(', ')}
+                        {profile.location}
                       </Text>
                     ) : null}
                   </View>
@@ -505,7 +503,7 @@ export default function ProfileScreen() {
               <View style={styles.sectionHeading}>
                 <Text style={styles.sectionTitle}>Build your opportunity profile</Text>
                 <Text style={styles.sectionSubtitle}>
-                  Education, interests, skills and location help tailor your matches.
+                  Education, interests, skills and preferred provinces help tailor your matches.
                 </Text>
               </View>
 
@@ -533,6 +531,12 @@ export default function ProfileScreen() {
                         value={user.email}
                         onChangeText={() => undefined}
                         editable={false}
+                      />
+                      <ProfileInput
+                        label="Location"
+                        value={draft?.location ?? ''}
+                        onChangeText={(value) => updateDraft('location', value)}
+                        placeholder="Where you live"
                       />
                     </>
                   )}
@@ -655,12 +659,6 @@ export default function ProfileScreen() {
                         options={provinceOptions}
                         onToggle={(value) => toggleDraftValue('preferredProvinces', value)}
                       />
-                      <ProfileInput
-                        label="Additional location details"
-                        value={draft?.location ?? ''}
-                        onChangeText={(value) => updateDraft('location', value)}
-                        placeholder="Optional town or region"
-                      />
                     </>
                   )}
                 />
@@ -770,7 +768,7 @@ export default function ProfileScreen() {
                     {matchReasons.length ? (
                       <Text style={styles.matchReasons}>{matchReasons.join(' · ')}</Text>
                     ) : null}
-                    <MatchEligibilityDisclaimer />
+                    <MatchDisclaimer />
                     <OpportunityCard opportunity={{ ...opportunity, matchScore, matchReasons }} />
                   </View>
                 ))
@@ -814,7 +812,7 @@ export default function ProfileScreen() {
                 onPress={() => void logOut()}
                 style={({ pressed }) => [styles.logoutButton, pressed && styles.pressed]}>
                 {isSigningOut ? (
-                  <ActivityIndicator size="small" color="#B5423D" />
+                  <ActivityIndicator size="small" color="#172024" />
                 ) : (
                   <Text style={styles.logoutText}>Log out</Text>
                 )}
@@ -1126,23 +1124,23 @@ const styles = StyleSheet.create({
     minHeight: 38,
     paddingHorizontal: 13,
     borderWidth: 1,
-    borderColor: AgriColors.border,
+    borderColor: AgriColors.sand,
     borderRadius: 10,
-    backgroundColor: '#EDF5E1',
+    backgroundColor: AgriColors.sand,
     alignItems: 'center',
     justifyContent: 'center',
   },
   editText: {
-    color: AgriColors.success,
+    color: AgriColors.burgundy,
     fontSize: 11,
     fontWeight: '700',
   },
   saveButton: {
-    borderColor: AgriColors.forest,
-    backgroundColor: AgriColors.forest,
+    borderColor: AgriColors.olive,
+    backgroundColor: AgriColors.olive,
   },
   saveText: {
-    color: AgriColors.paper,
+    color: AgriColors.sand,
   },
   cancelButton: {
     minHeight: 38,
@@ -1167,7 +1165,9 @@ const styles = StyleSheet.create({
     marginBottom: 18,
     padding: 18,
     borderRadius: 20,
-    backgroundColor: AgriColors.forest,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    backgroundColor: AgriColors.paper,
   },
   personRow: {
     flexDirection: 'row',
@@ -1181,7 +1181,7 @@ const styles = StyleSheet.create({
     borderRadius: 19,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#EAF4ED',
+    backgroundColor: '#EAF3F5',
   },
   avatarText: {
     color: AgriColors.forest,
@@ -1194,19 +1194,19 @@ const styles = StyleSheet.create({
   },
   profileName: {
     maxWidth: '100%',
-    color: AgriColors.paper,
+    color: AgriColors.text,
     fontSize: 16,
     lineHeight: 21,
     fontWeight: '800',
   },
   profileCaption: {
     marginTop: 3,
-    color: '#DCEBE0',
+    color: AgriColors.muted,
     fontSize: 11,
   },
   profileLocation: {
     marginTop: 5,
-    color: '#DCEBE0',
+    color: AgriColors.muted,
     fontSize: 10,
   },
   completionRow: {
@@ -1216,12 +1216,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   completionText: {
-    color: AgriColors.paper,
+    color: AgriColors.text,
     fontSize: 11,
     fontWeight: '700',
   },
   completionPercent: {
-    color: AgriColors.paper,
+    color: AgriColors.text,
     fontSize: 14,
     fontWeight: '800',
   },
@@ -1231,12 +1231,12 @@ const styles = StyleSheet.create({
     marginTop: 8,
     overflow: 'hidden',
     borderRadius: 4,
-    backgroundColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: AgriColors.border,
   },
   progressFill: {
     height: '100%',
     borderRadius: 4,
-    backgroundColor: '#BFE3C7',
+    backgroundColor: AgriColors.forest,
   },
   sectionHeading: {
     marginBottom: 12,
@@ -1257,7 +1257,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     paddingHorizontal: 12,
     borderWidth: 1,
-    borderColor: '#E8ECE7',
+    borderColor: '#D6E3E5',
     borderRadius: 16,
     backgroundColor: AgriColors.paper,
   },
@@ -1281,14 +1281,14 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#EDF5E1',
+    backgroundColor: '#EAF3F5',
   },
   rowCopy: {
     flex: 1,
     minWidth: 0,
   },
   rowTitle: {
-    color: '#223A32',
+    color: '#172024',
     fontSize: 12,
     lineHeight: 16,
     fontWeight: '700',
@@ -1300,14 +1300,14 @@ const styles = StyleSheet.create({
     lineHeight: 14,
   },
   chevron: {
-    color: '#6A7B73',
+    color: '#52646A',
     fontSize: 16,
     lineHeight: 18,
   },
   divider: {
     height: StyleSheet.hairlineWidth,
     marginLeft: 44,
-    backgroundColor: '#E9EEEA',
+    backgroundColor: '#EAF3F5',
   },
   editFields: {
     paddingLeft: 44,
@@ -1330,12 +1330,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: AgriColors.border,
     borderRadius: 10,
-    backgroundColor: '#FBFCFA',
+    backgroundColor: '#EAF3F5',
     color: AgriColors.text,
     fontSize: 12,
   },
   readOnlyInput: {
-    backgroundColor: '#F1F4F0',
+    backgroundColor: '#EAF3F5',
     color: AgriColors.muted,
   },
   multilineInput: {
@@ -1359,11 +1359,11 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   profileChipSelected: {
-    borderColor: '#C4DFA8',
-    backgroundColor: '#EDF5E5',
+    borderColor: AgriColors.olive,
+    backgroundColor: AgriColors.olive,
   },
   profileChipCheck: {
-    color: AgriColors.success,
+    color: AgriColors.sand,
     fontSize: 10,
     fontWeight: '700',
   },
@@ -1372,7 +1372,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
   },
   profileChipTextSelected: {
-    color: AgriColors.forest,
+    color: AgriColors.sand,
     fontWeight: '600',
   },
   customChoiceRow: {
@@ -1396,7 +1396,7 @@ const styles = StyleSheet.create({
     minWidth: 54,
     paddingHorizontal: 12,
     borderRadius: 9,
-    backgroundColor: '#EAF3DF',
+    backgroundColor: '#EAF3F5',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1422,10 +1422,10 @@ const styles = StyleSheet.create({
   },
   preferenceCheckboxSelected: {
     borderColor: AgriColors.success,
-    backgroundColor: '#EAF3DF',
+    backgroundColor: AgriColors.olive,
   },
   preferenceCheck: {
-    color: AgriColors.forest,
+    color: AgriColors.sand,
     fontSize: 11,
     fontWeight: '800',
   },
@@ -1465,7 +1465,7 @@ const styles = StyleSheet.create({
   },
   inlineError: {
     marginBottom: 12,
-    color: '#A93636',
+    color: '#172024',
     fontSize: 11,
     lineHeight: 16,
   },
@@ -1492,7 +1492,7 @@ const styles = StyleSheet.create({
     minHeight: 92,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: '#E8ECE7',
+    borderColor: '#D6E3E5',
     borderRadius: 16,
     backgroundColor: AgriColors.paper,
     alignItems: 'center',
@@ -1507,7 +1507,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     padding: 13,
     borderWidth: 1,
-    borderColor: '#E8ECE7',
+    borderColor: '#D6E3E5',
     borderRadius: 16,
     backgroundColor: AgriColors.paper,
   },
@@ -1518,10 +1518,15 @@ const styles = StyleSheet.create({
     marginBottom: 5,
   },
   matchLabel: {
-    color: AgriColors.success,
+    color: AgriColors.sand,
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.6,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: AgriColors.olive,
   },
   matchScore: {
     color: AgriColors.forest,
@@ -1538,7 +1543,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#E8ECE7',
+    borderColor: '#D6E3E5',
     borderRadius: 16,
     backgroundColor: AgriColors.paper,
     gap: 6,
@@ -1554,7 +1559,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 9,
     borderRadius: 8,
-    backgroundColor: '#EDF5E1',
+    backgroundColor: '#EAF3F5',
   },
   retryText: {
     color: AgriColors.success,
@@ -1565,14 +1570,14 @@ const styles = StyleSheet.create({
     minHeight: 42,
     marginTop: 8,
     borderWidth: 1,
-    borderColor: '#F1CFCA',
+    borderColor: '#D6E3E5',
     borderRadius: 10,
-    backgroundColor: '#FFF9F8',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
   },
   logoutText: {
-    color: '#B5423D',
+    color: '#172024',
     fontSize: 11,
     fontWeight: '700',
   },
@@ -1686,7 +1691,7 @@ const styles = StyleSheet.create({
     height: 4,
     borderTopLeftRadius: 6,
     borderBottomRightRadius: 6,
-    backgroundColor: '#72AF63',
+    backgroundColor: '#52646A',
   },
   skillDot: {
     position: 'absolute',

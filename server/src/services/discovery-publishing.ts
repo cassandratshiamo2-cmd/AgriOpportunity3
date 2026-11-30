@@ -73,7 +73,7 @@ export function getAutomaticPublicationErrors(
     candidate.educationRequirements.length === 0 &&
     candidate.eligibilityRequirements.length === 0
   ) {
-    errors.push('Verified eligibility or qualification requirements are required.');
+    errors.push('Verified qualification or application requirements are required.');
   }
   if (!candidate.closingDate || !isValidIsoDate(candidate.closingDate)) {
     errors.push('A valid closing date is required.');

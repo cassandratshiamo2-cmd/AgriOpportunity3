@@ -5,7 +5,11 @@ import { z } from 'zod';
 import { getDatabase } from '../db/client.js';
 import { opportunities } from '../db/schema/index.js';
 import { authenticate } from '../middleware/authenticate.js';
-import { recordNewOpportunityNotifications } from '../services/notification-service.js';
+import {
+  recordNewOpportunityNotifications,
+  requestClosingReminderSync,
+} from '../services/notification-service.js';
+import { toPublicOpportunity } from '../services/opportunity-api-response.js';
 import { opportunityCategorySchema as categorySchema } from '../services/opportunity-query.js';
 import { getAuthenticatedUserId, isValidIsoDate } from './route-utils.js';
 
@@ -29,7 +33,6 @@ const opportunityFieldsSchema = z.object({
   organizationId: z.string().uuid().nullable().optional(),
   requirements: z.array(z.string().trim().min(1).max(500)).max(50),
   educationRequirements: z.array(z.string().trim().min(1).max(250)).max(30),
-  eligibilityRequirements: z.array(z.string().trim().min(1).max(500)).max(50),
   skillsRequirements: z.array(z.string().trim().min(1).max(150)).max(50),
   location: z.string().trim().min(2).max(200),
   openingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
@@ -46,11 +49,10 @@ const opportunityFieldsSchema = z.object({
 const opportunityInputSchema = opportunityFieldsSchema.extend({
   requirements: opportunityFieldsSchema.shape.requirements.default([]),
   educationRequirements: opportunityFieldsSchema.shape.educationRequirements.default([]),
-  eligibilityRequirements: opportunityFieldsSchema.shape.eligibilityRequirements.default([]),
   skillsRequirements: opportunityFieldsSchema.shape.skillsRequirements.default([]),
-});
+}).strict();
 
-const opportunityPatchSchema = opportunityFieldsSchema.partial().refine(
+const opportunityPatchSchema = opportunityFieldsSchema.partial().strict().refine(
   (value) => Object.keys(value).length > 0,
   'At least one field is required.',
 );
@@ -65,6 +67,7 @@ export interface OpportunityWriteDependencies {
   authenticate: RequestHandler;
   store: OpportunityWriteStore;
   notifyPublished(opportunity: Opportunity): Promise<void>;
+  requestDeadlineReminderSync(): void;
 }
 
 const databaseStore: OpportunityWriteStore = {
@@ -98,7 +101,10 @@ const databaseStore: OpportunityWriteStore = {
 const defaultDependencies: OpportunityWriteDependencies = {
   authenticate,
   store: databaseStore,
-  notifyPublished: recordNewOpportunityNotifications,
+  async notifyPublished(opportunity) {
+    await recordNewOpportunityNotifications(opportunity);
+  },
+  requestDeadlineReminderSync: requestClosingReminderSync,
 };
 
 export function createOpportunityWriteRouter(
@@ -135,9 +141,12 @@ export function createOpportunityWriteRouter(
         status: input.data.status ?? 'draft',
       });
       if (opportunity?.status === 'published') {
+        dependencies.requestDeadlineReminderSync();
         await dependencies.notifyPublished(opportunity);
       }
-      response.status(201).json({ opportunity });
+      response.status(201).json({
+        opportunity: opportunity ? toPublicOpportunity(opportunity) : opportunity,
+      });
     } catch (error) {
       next(error);
     }
@@ -177,11 +186,25 @@ export function createOpportunityWriteRouter(
       });
       if (
         opportunity?.status === 'published' &&
+        (
+          existing.status !== 'published' ||
+          (
+            input.data.closingDate !== undefined &&
+            existing.closingDate !== opportunity.closingDate
+          )
+        )
+      ) {
+        dependencies.requestDeadlineReminderSync();
+      }
+      if (
+        opportunity?.status === 'published' &&
         existing.status !== 'published'
       ) {
         await dependencies.notifyPublished(opportunity);
       }
-      response.json({ opportunity });
+      response.json({
+        opportunity: opportunity ? toPublicOpportunity(opportunity) : opportunity,
+      });
     } catch (error) {
       next(error);
     }

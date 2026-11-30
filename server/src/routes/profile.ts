@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { getDatabase } from '../db/client.js';
 import { profiles } from '../db/schema/index.js';
 import { authenticate } from '../middleware/authenticate.js';
+import { requestClosingReminderSync } from '../services/notification-service.js';
 import { getAuthenticatedUserId } from './route-utils.js';
 
 const opportunityCategorySchema = z.enum([
@@ -83,6 +84,7 @@ export function getProfileCompletion(profile: Profile): number {
 export function createProfileRouter(
   store: ProfileStore = databaseProfileStore,
   authenticateUser: RequestHandler = authenticate,
+  requestDeadlineReminderSync: () => void = requestClosingReminderSync,
 ) {
   const router = Router();
   router.use(authenticateUser);
@@ -110,6 +112,9 @@ export function createProfileRouter(
     if (!profile) {
       response.status(404).json({ error: 'Profile not found.' });
       return;
+    }
+    if (input.data.deadlineAlertsEnabled === true) {
+      requestDeadlineReminderSync();
     }
     response.json({ profile, completion: getProfileCompletion(profile) });
   });

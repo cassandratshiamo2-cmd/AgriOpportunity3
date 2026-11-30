@@ -74,18 +74,7 @@ test('published database results appear under their relevant milestones with mat
   assert.equal(result.matchError, null);
 });
 
-test('sample/reference items are excluded and never labeled as verified vacancies', async () => {
-  const path = careerPaths[0];
-  const result = await loadCareerPathOpportunityFeed(path, async (category) => ({
-    items: [
-      listing({ id: `real-${category}`, category }),
-      listing({ id: `sample-${category}`, category, isSample: true }),
-    ],
-    total: 2,
-  }));
-  const displayed = Object.values(result.byMilestoneId).flat();
-
-  assert.ok(displayed.every(({ isSample }) => !isSample));
+test('verification labels reflect the published listing verification status', () => {
   assert.equal(getOpportunityVerificationLabel(
     listing({ verificationStatus: 'unverified' }),
   ), 'PUBLISHED · NOT VERIFIED');

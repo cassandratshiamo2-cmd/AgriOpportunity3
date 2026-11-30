@@ -74,6 +74,67 @@ test('section draft loads saved fields while keeping email outside editable prof
   assert.equal('email' in draft, false);
 });
 
+test('ordinary profile details map from GET data without eligibility draft fields', () => {
+  const legacyProfile = {
+    ...profile,
+    fullName: 'Saved Learner',
+    location: 'Gauteng',
+  };
+  const draft = editing.createProfileSectionDraft(legacyProfile);
+
+  assert.equal(draft.fullName, 'Saved Learner');
+  assert.equal(draft.location, 'Gauteng');
+  assert.equal('citizenship' in draft, false);
+  assert.equal('dateOfBirth' in draft, false);
+  assert.equal('hasDriversLicence' in draft, false);
+});
+
+test('a personal province does not populate empty preferred provinces', () => {
+  const draft = editing.createProfileSectionDraft({
+    ...profile,
+    location: 'Gauteng',
+    preferredProvinces: [],
+  });
+
+  assert.equal(draft.location, 'Gauteng');
+  assert.deepEqual(draft.preferredProvinces, []);
+});
+
+test('personal and opportunity locations remain independent in section drafts and patches', () => {
+  const startingProfile = {
+    ...profile,
+    location: 'Polokwane',
+    preferredProvinces: ['Gauteng'],
+  };
+  const personalDraft = {
+    ...editing.createProfileSectionDraft(startingProfile),
+    location: 'Limpopo',
+  };
+  const personalPatch = editing.buildProfileSectionPatch(
+    'personal-details',
+    personalDraft,
+    startingProfile,
+  );
+  assert.equal(personalPatch.valid, true);
+  const afterPersonalSave = { ...startingProfile, ...personalPatch.patch };
+  assert.equal(afterPersonalSave.location, 'Limpopo');
+  assert.deepEqual(afterPersonalSave.preferredProvinces, ['Gauteng']);
+
+  const preferencesDraft = {
+    ...editing.createProfileSectionDraft(startingProfile),
+    preferredProvinces: ['Western Cape'],
+  };
+  const preferencesPatch = editing.buildProfileSectionPatch(
+    'opportunity-preferences',
+    preferencesDraft,
+    startingProfile,
+  );
+  assert.equal(preferencesPatch.valid, true);
+  const afterPreferencesSave = { ...startingProfile, ...preferencesPatch.patch };
+  assert.equal(afterPreferencesSave.location, 'Polokwane');
+  assert.deepEqual(afterPreferencesSave.preferredProvinces, ['Western Cape']);
+});
+
 test('section patches include only that section and retain legacy category interests', () => {
   const draft = editing.createProfileSectionDraft(profile);
   const expectedKeys = {
@@ -139,7 +200,10 @@ test('saving one section preserves every omitted profile field', async () => {
   );
 
   assert.equal(result.status, 'saved');
-  assert.deepEqual(Object.keys(sentPatch).sort(), ['fullName', 'location']);
+  assert.deepEqual(Object.keys(sentPatch).sort(), [
+    'fullName',
+    'location',
+  ]);
   assert.equal(savedProfile.fullName, 'Amina M. Learner');
   assert.equal(savedProfile.location, 'Gauteng');
   assert.equal(savedProfile.fieldOfStudy, profile.fieldOfStudy);
@@ -161,6 +225,34 @@ test('cancel restores the saved draft without sharing mutable selection arrays',
   assert.notEqual(cancelledDraft.skills, savedDraft.skills);
   assert.notEqual(cancelledDraft.interests, savedDraft.interests);
   assert.notDeepEqual(cancelledDraft, changedDraft);
+});
+
+test('refocus reconciliation refreshes saved ordinary fields without overwriting active edits', () => {
+  const previousSavedDraft = editing.createProfileSectionDraft({
+    ...profile,
+    fullName: 'Before save',
+    location: 'Limpopo',
+  });
+  const activeDraft = {
+    ...previousSavedDraft,
+    fullName: 'Unsaved name edit',
+    location: 'Unsaved location edit',
+  };
+  const latestProfile = {
+    ...profile,
+    fullName: 'Persisted name',
+    location: 'Gauteng',
+  };
+  const reconciled = editing.reconcileProfileSectionDraft(
+    latestProfile,
+    activeDraft,
+    previousSavedDraft,
+  );
+
+  assert.equal(reconciled.savedDraft.fullName, 'Persisted name');
+  assert.equal(reconciled.savedDraft.location, 'Gauteng');
+  assert.equal(reconciled.draft.fullName, 'Unsaved name edit');
+  assert.equal(reconciled.draft.location, 'Unsaved location edit');
 });
 
 test('section validation blocks invalid values before issuing a save', async () => {
@@ -221,6 +313,35 @@ test('profile section screen keeps sign-in email read-only', async () => {
   assert.match(screen, /label="Email address \(read-only\)"/);
   assert.match(screen, /value=\{user\.email\}[\s\S]*?editable=\{false\}/);
   assert.doesNotMatch(screen, /email:\s*draft/);
+  assert.doesNotMatch(screen, /Citizenship|Date of birth|Driver’s licence/);
+  assert.doesNotMatch(screen, /saveWarning|partial-save|migration 0011/i);
+});
+
+test('profile GET diagnostics are development-only and log status flags, not profile values', async () => {
+  const screen = await readFile(
+    new URL('../src/app/profile-section/[section].tsx', import.meta.url),
+    'utf8',
+  );
+  const diagnosticStart = screen.indexOf('function logProfileGetDiagnostics(');
+  const diagnosticEnd = screen.indexOf('async function loadProfileWithDiagnostics(', diagnosticStart);
+  const diagnostic = diagnosticStart >= 0 && diagnosticEnd > diagnosticStart
+    ? screen.slice(diagnosticStart, diagnosticEnd)
+    : null;
+
+  assert.ok(diagnostic);
+  assert.match(diagnostic, /process\.env\.NODE_ENV !== 'development'/);
+  for (const key of [
+    'succeeded',
+    'hasProfileObject',
+    'hasFullName',
+    'hasLocation',
+    'belongsToCurrentUser',
+    'apiHostCategory',
+  ]) {
+    assert.match(diagnostic, new RegExp(`${key}:`));
+  }
+  assert.doesNotMatch(diagnostic, /fullName:\s*profile|location:\s*profile/);
+  assert.match(screen, /loadProfileWithDiagnostics\(user\.id\)/);
 });
 
 test('successful section saves return to the refreshed main profile, while failures stay put', async () => {
@@ -240,21 +361,23 @@ test('successful section saves return to the refreshed main profile, while failu
   const saveChanges = saveChangesStart >= 0 && saveChangesEnd > saveChangesStart
     ? sectionScreen.slice(saveChangesStart, saveChangesEnd)
     : null;
-  const catchBlock = saveChanges?.match(
-    /catch \(error\) \{([\s\S]*?)\} finally/,
-  )?.[1];
+  const catchBlock = saveChanges?.match(/catch \(error\) \{([\s\S]*?)\} finally/)?.[1];
 
   assert.ok(saveChanges);
   assert.ok(catchBlock);
   assert.ok(saveChanges.indexOf("result.status === 'invalid'") <
     saveChanges.indexOf('navigateToProfileAfterSave.current = true;'));
   assert.match(catchBlock, /setSaveError\(getErrorMessage\(error\)\)/);
+  assert.doesNotMatch(catchBlock, /partial|migration|saveWarning/);
   assert.doesNotMatch(catchBlock, /navigateToProfileAfterSave|router\.replace/);
   assert.match(
     sectionScreen,
     /if \(!navigateToProfileAfterSave\.current \|\| isSaving \|\| isDirty\) return;[\s\S]*?router\.replace\('\/\(tabs\)\/profile'\)/,
   );
   assert.match(sectionScreen, /profileUpdated\(\)/);
+  assert.match(sectionScreen, /useFocusEffect\(useCallback/);
+  assert.match(sectionScreen, /reconcileProfileSectionDraft\(/);
+  assert.match(sectionScreen, /await authenticatedApiRequest<ProfileResponse>\('\/profile'\)/);
   assert.match(profileScreen, /}, \[isAuthLoading, profileRevision, reloadKey, user\]\)/);
   assert.match(profileScreen, /\/opportunities\/recommended/);
 });

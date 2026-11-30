@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { getDatabase } from '../db/client.js';
 import { opportunities, savedOpportunities } from '../db/schema/index.js';
 import { authenticate } from '../middleware/authenticate.js';
+import { requestClosingReminderSync } from '../services/notification-service.js';
+import { toPublicOpportunity } from '../services/opportunity-api-response.js';
 import { getAuthenticatedUserId } from './route-utils.js';
 
 const router = Router();
@@ -23,7 +25,12 @@ router.get('/', async (request, response) => {
       sql`${opportunities.closingDate} >= CURRENT_DATE`,
     ))
     .orderBy(desc(savedOpportunities.createdAt));
-  response.json({ items });
+  response.json({
+    items: items.map((item) => ({
+      ...item,
+      opportunity: toPublicOpportunity(item.opportunity),
+    })),
+  });
 });
 
 router.post('/', async (request, response) => {
@@ -52,6 +59,7 @@ router.post('/', async (request, response) => {
     .values({ userId, opportunityId: opportunity.id })
     .onConflictDoNothing()
     .returning();
+  if (saved) requestClosingReminderSync();
   response.status(saved ? 201 : 200).json({ saved: true });
 });
 

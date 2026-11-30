@@ -6,7 +6,6 @@ import express from 'express';
 import test, { type TestContext } from 'node:test';
 
 import { requireRole } from '../src/middleware/require-role.js';
-import { assessOpportunityCandidate } from '../src/services/demo-opportunity-assessment.js';
 import { canonicalizeUrl, validateCandidateForApproval } from '../src/services/discovery-validation.js';
 import { createDiscoveryScheduler } from '../src/services/discovery-scheduler.js';
 import { discoverFeedSource } from '../src/services/feed-opportunity-discovery-adapter.js';
@@ -195,11 +194,6 @@ test('isolated discovery-to-Explore harness covers review publication and public
   assert.equal(harness.runCount, 2);
   assert.equal(harness.candidates.size, 1);
   assert.equal(harness.duplicateCount, 1);
-
-  const assessment = assessOpportunityCandidate(candidate);
-  assert.equal(assessment.label, 'Demo AI Assessment — simulated');
-  assert.equal(assessment.recommendation, 'ready_for_human_review');
-  assert.equal(assessment.missingFields.length, 0);
 
   const learnerApproval = await harness.request(
     `/candidates/${candidate.id}/approve`,

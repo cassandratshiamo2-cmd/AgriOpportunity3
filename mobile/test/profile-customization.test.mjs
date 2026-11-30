@@ -18,52 +18,25 @@ const submission = await loadTypeScriptModule(
   '../src/services/profile-setup-submission.ts',
 );
 
-test('legacy mixed interests and single location load into distinct profile preferences', () => {
+test('mixed profile selections do not create an unselected preferred province', () => {
   const selections = customization.splitProfileSelections(
     ['Food security', 'Internship', 'Bursary', 'Food security'],
     [],
     [],
-    'Gauteng',
   );
 
   assert.deepEqual(selections, {
     interests: ['Food security'],
     opportunityCategories: ['Internship', 'Bursary'],
-    preferredProvinces: ['Gauteng'],
+    preferredProvinces: [],
   });
 });
 
-test('legacy province locations match case-insensitively and use the canonical province name', () => {
-  const selections = customization.splitProfileSelections(
-    [],
-    [],
-    [],
-    '  gAuTeNg  ',
-  );
-
-  assert.deepEqual(selections.preferredProvinces, ['Gauteng']);
-});
-
-test('legacy towns, cities, and arbitrary locations are not treated as provinces', () => {
-  for (const location of ['Polokwane', 'Cape Town', 'Gauteng, South Africa']) {
-    const selections = customization.splitProfileSelections([], [], [], location);
-    assert.deepEqual(selections.preferredProvinces, []);
-  }
-});
-
-test('empty legacy locations do not create preferred provinces', () => {
-  for (const location of [null, '', '   ']) {
-    const selections = customization.splitProfileSelections([], [], [], location);
-    assert.deepEqual(selections.preferredProvinces, []);
-  }
-});
-
-test('existing preferred provinces take precedence over a legacy location', () => {
+test('selection normalization preserves explicitly selected preferred provinces', () => {
   const selections = customization.splitProfileSelections(
     [],
     [],
     ['Western Cape', 'Gauteng'],
-    'Polokwane',
   );
 
   assert.deepEqual(selections.preferredProvinces, ['Western Cape', 'Gauteng']);
@@ -74,7 +47,6 @@ test('custom interests and multiple categories and provinces remain separate', (
     ['Soil health', 'Bursary'],
     ['Job', 'Internship'],
     ['Limpopo', 'Gauteng'],
-    null,
   );
 
   assert.deepEqual(selections, {
@@ -130,6 +102,7 @@ test('profile setup saves categories, provinces and notification preferences as 
 
   assert.deepEqual(savedPayload.opportunityCategories, ['Bursary', 'Internship']);
   assert.deepEqual(savedPayload.preferredProvinces, ['Limpopo', 'Gauteng']);
+  assert.equal(savedPayload.location, 'Polokwane');
   assert.deepEqual(savedPayload.interests, ['Animal production']);
   assert.equal(savedPayload.deadlineAlertsEnabled, false);
   assert.equal(savedPayload.matchNotificationsEnabled, true);

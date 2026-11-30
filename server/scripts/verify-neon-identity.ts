@@ -2,85 +2,26 @@ import 'dotenv/config';
 import { Client } from 'pg';
 
 import {
-  assertConfiguredNeonUrlTarget,
-  assertNeonEndpointIdentity,
   assertPostgresDatabaseIdentity,
   getSafeVerificationDiagnostic,
   NeonIdentityVerificationError,
   expectedAgriOpportunityNeonTarget,
   selectNeonVerificationConfiguration,
-  type NeonEndpointMetadata,
+  verifyConfiguredNeonEndpoint,
 } from '../src/services/neon-identity-verification.js';
 
-const timeoutMilliseconds = 10_000;
 let verificationStage = 'configuration';
-
-async function getAuthoritativeEndpointMetadata(
-  endpointId: string,
-  apiKey: string,
-): Promise<NeonEndpointMetadata> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMilliseconds);
-  try {
-    const response = await fetch(
-      `https://console.neon.tech/api/v2/projects/${encodeURIComponent(expectedAgriOpportunityNeonTarget.projectId)}/endpoints/${encodeURIComponent(endpointId)}`,
-      {
-        headers: { authorization: `Bearer ${apiKey}` },
-        signal: controller.signal,
-      },
-    );
-    if (!response.ok) {
-      throw new NeonIdentityVerificationError('neon_api_rejected');
-    }
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch {
-      throw new NeonIdentityVerificationError('neon_api_response_invalid');
-    }
-    const result = (
-      typeof payload === 'object' &&
-      payload !== null &&
-      'endpoint' in payload
-    )
-      ? payload.endpoint
-      : payload;
-    if (
-      typeof result !== 'object' ||
-      result === null ||
-      !('id' in result) ||
-      !('project_id' in result) ||
-      !('branch_id' in result) ||
-      typeof result.id !== 'string' ||
-      typeof result.project_id !== 'string' ||
-      typeof result.branch_id !== 'string'
-    ) {
-      throw new NeonIdentityVerificationError('neon_api_response_invalid');
-    }
-    return {
-      id: result.id,
-      project_id: result.project_id,
-      branch_id: result.branch_id,
-    };
-  } catch (error) {
-    if (error instanceof NeonIdentityVerificationError) throw error;
-    throw new NeonIdentityVerificationError('neon_api_failure');
-  } finally {
-    clearTimeout(timeout);
-  }
-}
 
 async function verifyConfiguredConnection(
   label: string,
   connectionUrl: string,
   apiKey: string,
 ): Promise<void> {
-  const endpointId = assertConfiguredNeonUrlTarget(
+  await verifyConfiguredNeonEndpoint(
     connectionUrl,
+    apiKey,
     expectedAgriOpportunityNeonTarget,
   );
-  const endpoint = await getAuthoritativeEndpointMetadata(endpointId, apiKey);
-  assertNeonEndpointIdentity(endpoint, endpointId, expectedAgriOpportunityNeonTarget);
 
   const client = new Client({
     connectionString: connectionUrl,
@@ -100,7 +41,14 @@ async function verifyConfiguredConnection(
     const result = await client.query<{
       database: string;
       schema: string | null;
-    }>('SELECT current_database() AS database, current_schema() AS schema');
+      projectId: string | null;
+      branchId: string | null;
+    }>(
+      `SELECT current_database() AS database,
+              current_schema() AS schema,
+              current_setting('neon.project_id', true) AS "projectId",
+              current_setting('neon.branch_id', true) AS "branchId"`,
+    );
     const identity = result.rows[0];
     if (!identity) {
       throw new NeonIdentityVerificationError('database_check_failure');

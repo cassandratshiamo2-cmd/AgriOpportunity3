@@ -53,9 +53,6 @@ export const educationLevelOptions = [
 const categoryValues = new Set(
   opportunityCategoryOptions.map(({ value }) => value.toLocaleLowerCase()),
 );
-const provincesByNormalizedName = new Map(
-  provinceOptions.map((province) => [province.toLowerCase(), province]),
-);
 
 function unique(values: string[]): string[] {
   const seen = new Set<string>();
@@ -71,16 +68,10 @@ export function isOpportunityCategoryInterest(value: string): boolean {
   return categoryValues.has(value.trim().toLocaleLowerCase());
 }
 
-function getLegacyProvince(location: string | null): string | null {
-  if (!location) return null;
-  return provincesByNormalizedName.get(location.trim().toLowerCase()) ?? null;
-}
-
 export function splitProfileSelections(
   interests: string[],
   opportunityCategories: string[] = [],
   preferredProvinces: string[] = [],
-  legacyLocation: string | null = null,
 ): {
   interests: string[];
   opportunityCategories: string[];
@@ -96,13 +87,7 @@ export function splitProfileSelections(
       !isOpportunityCategoryInterest(value),
     )),
     opportunityCategories: unique(selectedCategories),
-    preferredProvinces: unique(
-      preferredProvinces.length
-        ? preferredProvinces
-        : [getLegacyProvince(legacyLocation)].filter(
-            (province): province is string => province !== null,
-          ),
-    ),
+    preferredProvinces: unique(preferredProvinces),
   };
 }
 

@@ -124,6 +124,7 @@ function createApprovalHarness(
     opportunityInserts: 0,
     opportunityUpdates: 0,
     notifications: 0,
+    reminderSyncs: 0,
   };
   const source = {
     name: 'Test Agricultural Agency',
@@ -241,6 +242,9 @@ function createApprovalHarness(
       async notifyPublished() {
         counters.notifications += 1;
       },
+      requestDeadlineReminderSync() {
+        counters.reminderSyncs += 1;
+      },
     }),
   );
   const server = createServer(app);
@@ -321,5 +325,6 @@ test('eligible non-withdrawn candidate follows administrator approval flow', asy
   assert.equal(harness.counters.opportunityInserts, 1);
   assert.equal(harness.counters.candidateUpdates, 1);
   assert.equal(harness.counters.notifications, 1);
+  assert.equal(harness.counters.reminderSyncs, 1);
   assert.equal(harness.opportunityRecords.length, 1);
 });

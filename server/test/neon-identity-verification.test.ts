@@ -10,11 +10,21 @@ import {
   NeonIdentityVerificationError,
   selectNeonConnectionUrls,
   selectNeonVerificationConfiguration,
+  verifyConfiguredNeonEndpoint,
 } from '../src/services/neon-identity-verification.js';
 
 const endpointId = 'ep-long-glitter-be1nakty';
 const validUrl =
   'postgresql://db-user:secret@ep-long-glitter-be1nakty.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require';
+
+function validPostgresIdentity() {
+  return {
+    database: expectedAgriOpportunityNeonTarget.database,
+    schema: 'public',
+    projectId: expectedAgriOpportunityNeonTarget.projectId,
+    branchId: expectedAgriOpportunityNeonTarget.branchId,
+  };
+}
 
 test('selects DATABASE_URL for runtime and falls back when migration URL is absent', () => {
   const selected = selectNeonConnectionUrls({ DATABASE_URL: validUrl });
@@ -80,12 +90,66 @@ test('rejects the wrong configured database before connecting', () => {
   );
   assert.throws(
     () => assertPostgresDatabaseIdentity(
-      { database: 'otherdb', schema: 'public' },
+      { ...validPostgresIdentity(), database: 'otherdb' },
       expectedAgriOpportunityNeonTarget,
     ),
     (error: unknown) =>
       error instanceof NeonIdentityVerificationError &&
       error.category === 'database_mismatch',
+  );
+});
+
+test('accepts the expected PostgreSQL database, schema, project, and branch', () => {
+  assert.doesNotThrow(() =>
+    assertPostgresDatabaseIdentity(
+      validPostgresIdentity(),
+      expectedAgriOpportunityNeonTarget,
+    ),
+  );
+});
+
+test('rejects a wrong PostgreSQL project ID', () => {
+  assert.throws(
+    () => assertPostgresDatabaseIdentity(
+      { ...validPostgresIdentity(), projectId: 'another-project' },
+      expectedAgriOpportunityNeonTarget,
+    ),
+    (error: unknown) =>
+      error instanceof NeonIdentityVerificationError &&
+      error.category === 'project_mismatch',
+  );
+});
+
+test('rejects a wrong PostgreSQL branch ID', () => {
+  assert.throws(
+    () => assertPostgresDatabaseIdentity(
+      { ...validPostgresIdentity(), branchId: 'another-branch' },
+      expectedAgriOpportunityNeonTarget,
+    ),
+    (error: unknown) =>
+      error instanceof NeonIdentityVerificationError &&
+      error.category === 'branch_mismatch',
+  );
+});
+
+test('rejects missing PostgreSQL project or branch values', () => {
+  assert.throws(
+    () => assertPostgresDatabaseIdentity(
+      { ...validPostgresIdentity(), projectId: null },
+      expectedAgriOpportunityNeonTarget,
+    ),
+    (error: unknown) =>
+      error instanceof NeonIdentityVerificationError &&
+      error.category === 'project_mismatch',
+  );
+  assert.throws(
+    () => assertPostgresDatabaseIdentity(
+      { ...validPostgresIdentity(), branchId: null },
+      expectedAgriOpportunityNeonTarget,
+    ),
+    (error: unknown) =>
+      error instanceof NeonIdentityVerificationError &&
+      error.category === 'branch_mismatch',
   );
 });
 
@@ -125,6 +189,36 @@ test('rejects Neon API metadata for an unexpected endpoint', () => {
     (error: unknown) =>
       error instanceof NeonIdentityVerificationError &&
       error.category === 'endpoint_mismatch',
+  );
+});
+
+test('verifies endpoint metadata using the injected Neon API fetcher', async () => {
+  let requestUrl = '';
+  const fetcher: typeof fetch = async (input, init) => {
+    requestUrl = String(input);
+    assert.equal(
+      new Headers(init?.headers).get('authorization'),
+      'Bearer test-only-api-key',
+    );
+    return new Response(JSON.stringify({
+      endpoint: {
+        id: endpointId,
+        project_id: expectedAgriOpportunityNeonTarget.projectId,
+        branch_id: expectedAgriOpportunityNeonTarget.branchId,
+      },
+    }), { status: 200 });
+  };
+
+  await verifyConfiguredNeonEndpoint(
+    validUrl,
+    'test-only-api-key',
+    expectedAgriOpportunityNeonTarget,
+    fetcher,
+  );
+
+  assert.equal(
+    new URL(requestUrl).pathname,
+    `/api/v2/projects/${expectedAgriOpportunityNeonTarget.projectId}/endpoints/${endpointId}`,
   );
 });
 
@@ -242,10 +336,10 @@ test('rejects pooled URLs with an incorrect database name', () => {
   );
 });
 
-test('requires PostgreSQL to report the public schema', () => {
+test('rejects a wrong PostgreSQL schema', () => {
   assert.throws(
     () => assertPostgresDatabaseIdentity(
-      { database: 'neondb', schema: 'private' },
+      { ...validPostgresIdentity(), schema: 'private' },
       expectedAgriOpportunityNeonTarget,
     ),
     (error: unknown) =>

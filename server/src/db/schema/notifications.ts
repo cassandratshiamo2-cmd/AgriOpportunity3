@@ -42,3 +42,16 @@ export const notifications = pgTable(
     index('notifications_user_created_idx').on(table.userId, table.createdAt),
   ],
 );
+
+export const notificationDedupeKeys = pgTable(
+  'notification_dedupe_keys',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    dedupeKey: varchar('dedupe_key', { length: 300 }).notNull(),
+  },
+  (table) => [
+    unique('notification_dedupe_keys_user_key_unique').on(table.userId, table.dedupeKey),
+  ],
+);

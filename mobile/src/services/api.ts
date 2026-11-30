@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
-import { resolveApiBaseUrl } from './api-origin';
+import { classifyApiHost, resolveApiBaseUrl, type ApiHostCategory } from './api-origin';
 
 const apiRequestTimeoutMs = 20_000;
 
@@ -62,6 +62,10 @@ function getApiBaseUrl(): string {
       ? window.location.hostname
       : undefined,
   );
+}
+
+export function getApiHostCategory(): ApiHostCategory {
+  return classifyApiHost(getApiBaseUrl());
 }
 
 export async function apiRequest<T>(

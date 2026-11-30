@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
   ActivityIndicator,
@@ -9,20 +9,18 @@ import {
   Text,
   TextInput,
   View,
+  type ScrollViewInstance,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AgriColors } from '@/constants/agrio-design';
+import { CloudDecoration } from '@/components/cloud-decoration';
 import { useAuth } from '@/services/auth-context';
 import { apiRequest, authenticatedApiRequest } from '@/services/api';
 import {
-  MatchEligibilityDisclaimer,
+  MatchDisclaimer,
   type Opportunity,
 } from '@/components/opportunity-card';
-import {
-  referenceOpportunities,
-} from '@/data/reference-opportunities';
-import { toggleReferenceSavedId, getReferenceSavedIds } from '@/services/reference-saved-store';
 
 const categories = [
   { label: 'Bursaries', value: 'Bursary' },
@@ -111,29 +109,37 @@ export default function HomeScreen() {
   const [recommendations, setRecommendations] = useState<Opportunity[]>([]);
   const [closingSoon, setClosingSoon] = useState<Opportunity[]>([]);
   const [savedIds, setSavedIds] = useState<string[]>([]);
-  const [sampleSavedIds, setSampleSavedIds] = useState<string[]>([]);
-  const [sampleSavedOwnerId, setSampleSavedOwnerId] = useState<string | null>(null);
   const [deadlineCount, setDeadlineCount] = useState(0);
   const [recommendationState, setRecommendationState] = useState<ListingState>('loading');
   const [closingState, setClosingState] = useState<ListingState>('loading');
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const [profileIncomplete, setProfileIncomplete] = useState(false);
+  const recommendationScrollRef = useRef<ScrollViewInstance>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [closingError, setClosingError] = useState<string | null>(null);
   const [savedError, setSavedError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [busySaveId, setBusySaveId] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const savedOwnerId = user?.id ?? 'demo';
-  const savedSet = useMemo(
-    () => new Set([
-      ...savedIds,
-      ...(sampleSavedOwnerId === savedOwnerId ? sampleSavedIds : []),
-    ]),
-    [sampleSavedIds, sampleSavedOwnerId, savedIds, savedOwnerId],
-  );
-  const visibleRecommendations = user ? recommendations : referenceOpportunities;
+  const recommendationScrollMetrics = useRef({
+    offset: 0,
+    contentWidth: 0,
+    viewportWidth: 0,
+  });
+  const [canScrollRecommendationsBack, setCanScrollRecommendationsBack] = useState(false);
+  const [canScrollRecommendations, setCanScrollRecommendations] = useState(false);
+  const savedSet = useMemo(() => new Set(user ? savedIds : []), [savedIds, user]);
+  const visibleRecommendations = user ? recommendations : [];
   const visibleRecommendationState = user ? recommendationState : 'ready';
+
+  function updateRecommendationScrollMetrics(
+    update: Partial<typeof recommendationScrollMetrics.current>,
+  ) {
+    Object.assign(recommendationScrollMetrics.current, update);
+    const { offset, contentWidth, viewportWidth } = recommendationScrollMetrics.current;
+    setCanScrollRecommendationsBack(offset > 1);
+    setCanScrollRecommendations(contentWidth - viewportWidth - offset > 1);
+  }
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
@@ -141,19 +147,6 @@ export default function HomeScreen() {
     });
     return () => subscription.remove();
   }, []);
-
-  useEffect(() => {
-    let active = true;
-    void getReferenceSavedIds(savedOwnerId).then((ids) => {
-      if (active) {
-        setSampleSavedIds(ids);
-        setSampleSavedOwnerId(savedOwnerId);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [savedOwnerId]);
 
   useEffect(() => {
     const interval = setInterval(
@@ -283,20 +276,6 @@ export default function HomeScreen() {
   }, []);
 
   async function toggleSaved(opportunity: Opportunity) {
-    if (opportunity.isSample) {
-      setBusySaveId(opportunity.id);
-      setSaveError(null);
-      try {
-        const ids = await toggleReferenceSavedId(savedOwnerId, opportunity.id);
-        setSampleSavedIds(ids);
-        setSampleSavedOwnerId(savedOwnerId);
-      } catch (error) {
-        setSaveError(error instanceof Error ? error.message : 'Unable to save this sample listing.');
-      } finally {
-        setBusySaveId(null);
-      }
-      return;
-    }
     if (!user) {
       setSaveError('Sign in to save opportunities.');
       return;
@@ -337,6 +316,8 @@ export default function HomeScreen() {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}>
         <View style={styles.hero}>
+          <CloudDecoration style={styles.heroCloudPrimary} />
+          <CloudDecoration style={styles.heroCloudSecondary} />
           <View style={styles.header}>
             <View style={styles.brandMark}>
               <View style={styles.brandLeaf} />
@@ -357,7 +338,7 @@ export default function HomeScreen() {
             <Text style={styles.subtitle}>
               {user
                 ? 'Here are opportunities picked for your goals.'
-                : 'Browse sample/reference listings from the original catalogue.'}
+                : 'Browse published opportunities and sign in for personalized matches.'}
             </Text>
           </View>
 
@@ -404,25 +385,59 @@ export default function HomeScreen() {
             <View style={styles.sectionHeading}>
               <View>
                 <Text style={styles.eyebrowLight}>
-                  {user ? 'PERSONALISED' : 'SAMPLE LISTINGS'}
+                  {user ? 'PERSONALISED' : 'PUBLISHED OPPORTUNITIES'}
                 </Text>
                 <Text style={styles.sectionTitle}>
-                  {user ? 'Matched for You' : 'Reference catalogue'}
+                  {user ? 'Matched for You' : 'Recommendations'}
                 </Text>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => openExplore({ recommended: 'true' })}
-                style={({ pressed }) => [styles.seeAllButton, pressed && styles.pressed]}>
-                <Text style={styles.seeAllText}>See all</Text>
-              </Pressable>
+              <View style={styles.sectionActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => openExplore({ recommended: 'true' })}
+                  style={({ pressed }) => [styles.seeAllButton, pressed && styles.pressed]}>
+                  <Text style={styles.seeAllText}>See all</Text>
+                </Pressable>
+                {visibleRecommendations.length > 1 ? (
+                  <View style={styles.matchScrollControls}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Show previous matched opportunities"
+                      accessibilityHint="Scrolls the opportunity cards to the left."
+                      accessibilityState={{ disabled: !canScrollRecommendationsBack }}
+                      disabled={!canScrollRecommendationsBack}
+                      onPress={() => recommendationScrollRef.current?.scrollTo({
+                        x: Math.max(0, recommendationScrollMetrics.current.offset - 296),
+                        animated: true,
+                      })}
+                      style={({ pressed }) => [
+                        styles.nextMatchButton,
+                        !canScrollRecommendationsBack && styles.nextMatchButtonDisabled,
+                        pressed && styles.pressed,
+                      ]}>
+                      <Text style={styles.nextMatchText}>‹</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Show more matched opportunities"
+                      accessibilityHint="Scrolls the opportunity cards to the right."
+                      accessibilityState={{ disabled: !canScrollRecommendations }}
+                      disabled={!canScrollRecommendations}
+                      onPress={() => recommendationScrollRef.current?.scrollTo({
+                        x: recommendationScrollMetrics.current.offset + 296,
+                        animated: true,
+                      })}
+                      style={({ pressed }) => [
+                        styles.nextMatchButton,
+                        !canScrollRecommendations && styles.nextMatchButtonDisabled,
+                        pressed && styles.pressed,
+                      ]}>
+                      <Text style={styles.nextMatchText}>›</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+              </View>
             </View>
-
-            {!user ? (
-              <Text style={styles.inlineNotice}>
-                Demo catalogue only. Sign in and complete your profile for personalized matches.
-              </Text>
-            ) : null}
             {profileError ? (
               <Text accessibilityLiveRegion="polite" style={styles.inlineNotice}>
                 {profileError}
@@ -447,7 +462,7 @@ export default function HomeScreen() {
                 <Text style={styles.feedbackText}>
                   {user
                     ? 'No published opportunities match your profile yet. Browse all current listings or update your profile.'
-                    : 'Published opportunities that match your profile will appear here.'}
+                    : 'Sign in and complete your profile to receive personalized recommendations.'}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
@@ -457,20 +472,34 @@ export default function HomeScreen() {
                 </Pressable>
               </View>
             ) : (
-              <ScrollView
-                horizontal
-                contentContainerStyle={styles.horizontalCards}
-                showsHorizontalScrollIndicator={false}>
-                {visibleRecommendations.slice(0, 8).map((opportunity) => (
-                  <DashboardOpportunityCard
-                    key={opportunity.id}
-                    opportunity={opportunity}
-                    saved={savedSet.has(opportunity.id)}
-                    isSaving={busySaveId === opportunity.id}
-                    onSave={() => void toggleSaved(opportunity)}
-                  />
-                ))}
-              </ScrollView>
+              <>
+                <ScrollView
+                  ref={recommendationScrollRef}
+                  horizontal
+                  contentContainerStyle={styles.horizontalCards}
+                  showsHorizontalScrollIndicator={false}
+                  scrollEventThrottle={100}
+                  onLayout={(event) => updateRecommendationScrollMetrics({
+                    viewportWidth: event.nativeEvent.layout.width,
+                  })}
+                  onContentSizeChange={(contentWidth) =>
+                    updateRecommendationScrollMetrics({ contentWidth })}
+                  onScroll={(event) => {
+                    updateRecommendationScrollMetrics({
+                      offset: event.nativeEvent.contentOffset.x,
+                    });
+                  }}>
+                  {visibleRecommendations.slice(0, 8).map((opportunity) => (
+                    <DashboardOpportunityCard
+                      key={opportunity.id}
+                      opportunity={opportunity}
+                      saved={savedSet.has(opportunity.id)}
+                      isSaving={busySaveId === opportunity.id}
+                      onSave={() => void toggleSaved(opportunity)}
+                    />
+                  ))}
+                </ScrollView>
+              </>
             )}
           </View>
 
@@ -643,10 +672,7 @@ function DashboardOpportunityCard({
               </Text>
             ) : null}
             {opportunity.matchScore !== undefined ? (
-              <MatchEligibilityDisclaimer />
-            ) : null}
-            {opportunity.isSample ? (
-              <Text style={styles.sampleLabel}>SAMPLE / REFERENCE</Text>
+              <MatchDisclaimer />
             ) : null}
           </View>
         </Pressable>
@@ -658,15 +684,13 @@ function DashboardOpportunityCard({
         <View style={styles.closingMeta}>
           <CalendarIcon />
           <Text style={styles.closingText}>
-            {opportunity.isSample ? 'Unverified sample date:' : 'Closes'}
+            Closes
             {' '}{formatClosingDate(opportunity.closingDate)}
           </Text>
         </View>
         <Text style={styles.matchLabel}>
-          {opportunity.isSample && opportunity.matchScore === undefined
-            ? 'Sample listing'
-            : opportunity.matchScore === undefined
-              ? 'Profile match'
+          {opportunity.matchScore === undefined
+            ? 'Profile match'
             : `${opportunity.matchScore}% match`}
         </Text>
       </View>
@@ -717,7 +741,7 @@ function DashboardClosingCard({
         <View style={styles.closingMeta}>
           <CalendarIcon />
           <Text style={styles.closingText}>
-            {opportunity.isSample ? 'Unverified sample date:' : 'Closes'}
+            Closes
             {' '}{formatClosingDate(opportunity.closingDate)}
           </Text>
         </View>
@@ -792,7 +816,7 @@ function CalendarIcon() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: AgriColors.forest,
+    backgroundColor: AgriColors.canvas,
   },
   screen: {
     flex: 1,
@@ -811,7 +835,18 @@ const styles = StyleSheet.create({
     paddingBottom: 22,
     borderBottomLeftRadius: 24,
     borderBottomRightRadius: 24,
-    backgroundColor: AgriColors.forest,
+    backgroundColor: AgriColors.sand,
+  },
+  heroCloudPrimary: {
+    top: 47,
+    right: 5,
+    opacity: 0.3,
+  },
+  heroCloudSecondary: {
+    top: 4,
+    right: 58,
+    opacity: 0.22,
+    transform: [{ scale: 0.7 }],
   },
   header: {
     minHeight: 40,
@@ -823,7 +858,7 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 8,
-    backgroundColor: AgriColors.leaf,
+    backgroundColor: AgriColors.paper,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -832,18 +867,18 @@ const styles = StyleSheet.create({
     height: 8,
     borderTopLeftRadius: 9,
     borderBottomRightRadius: 9,
-    backgroundColor: AgriColors.forest,
+    backgroundColor: AgriColors.forestDeep,
     transform: [{ rotate: '-35deg' }],
   },
   brandStem: {
     position: 'absolute',
     width: 1,
     height: 11,
-    backgroundColor: AgriColors.forest,
+    backgroundColor: AgriColors.forestDeep,
     transform: [{ rotate: '38deg' }],
   },
   brandName: {
-    color: AgriColors.paper,
+    color: AgriColors.text,
     fontSize: 12,
     fontWeight: '700',
   },
@@ -856,10 +891,10 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#E8F0C9',
+    backgroundColor: AgriColors.paper,
   },
   avatarText: {
-    color: AgriColors.forest,
+    color: AgriColors.text,
     fontSize: 12,
     fontWeight: '700',
   },
@@ -868,21 +903,21 @@ const styles = StyleSheet.create({
     paddingBottom: 18,
   },
   eyebrow: {
-    color: AgriColors.leaf,
+    color: AgriColors.muted,
     fontSize: 9,
     fontWeight: '700',
     letterSpacing: 1.15,
   },
   title: {
     marginTop: 5,
-    color: AgriColors.paper,
+    color: AgriColors.text,
     fontSize: 22,
     lineHeight: 27,
     fontWeight: '700',
   },
   subtitle: {
     marginTop: 5,
-    color: '#D5E4DD',
+    color: AgriColors.muted,
     fontSize: 10,
     lineHeight: 15,
   },
@@ -953,7 +988,7 @@ const styles = StyleSheet.create({
   eyebrowLight: {
     marginBottom: 3,
     color: AgriColors.success,
-    fontSize: 8,
+    fontSize: 9,
     fontWeight: '700',
     letterSpacing: 1,
   },
@@ -972,6 +1007,36 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
+  sectionActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  matchScrollControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  nextMatchButton: {
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    backgroundColor: AgriColors.paper,
+  },
+  nextMatchButtonDisabled: {
+    opacity: 0.45,
+  },
+  nextMatchText: {
+    marginTop: -2,
+    color: AgriColors.forest,
+    fontSize: 22,
+    lineHeight: 24,
+    fontWeight: '700',
+  },
   horizontalCards: {
     gap: 10,
     paddingRight: 12,
@@ -982,9 +1047,11 @@ const styles = StyleSheet.create({
     minHeight: 122,
     padding: 10,
     borderRadius: 14,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
     backgroundColor: AgriColors.paper,
-    shadowColor: '#183B2D',
-    shadowOpacity: 0.06,
+    shadowColor: '#172024',
+    shadowOpacity: 0.12,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 3 },
     elevation: 2,
@@ -1007,7 +1074,7 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#E5F0E1',
+    backgroundColor: '#EAF3F5',
   },
   matchCopy: {
     flex: 1,
@@ -1021,22 +1088,22 @@ const styles = StyleSheet.create({
   },
   opportunityCategory: {
     color: AgriColors.success,
-    fontSize: 7,
+    fontSize: 9,
     fontWeight: '700',
     letterSpacing: 0.7,
   },
   opportunityTitle: {
     marginTop: 2,
     color: AgriColors.text,
-    fontSize: 11,
-    lineHeight: 14,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
   },
   opportunityOrganisation: {
     marginTop: 3,
     color: AgriColors.muted,
-    fontSize: 8,
-    lineHeight: 11,
+    fontSize: 9,
+    lineHeight: 13,
   },
   matchReason: {
     marginTop: 4,
@@ -1048,7 +1115,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     padding: 11,
     borderRadius: 10,
-    backgroundColor: '#E8F1DB',
+    backgroundColor: '#EAF3F5',
   },
   profilePromptText: {
     color: AgriColors.text,
@@ -1070,10 +1137,10 @@ const styles = StyleSheet.create({
     borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#F3F6F1',
+    backgroundColor: '#EAF3F5',
   },
   saveButtonSelected: {
-    backgroundColor: '#E8F1DB',
+    backgroundColor: AgriColors.olive,
   },
   bookmark: {
     width: 8,
@@ -1084,8 +1151,8 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 1,
   },
   bookmarkSelected: {
-    borderColor: AgriColors.success,
-    backgroundColor: '#CDE5B3',
+    borderColor: AgriColors.sand,
+    backgroundColor: AgriColors.sand,
   },
   cardFooter: {
     minHeight: 32,
@@ -1111,32 +1178,35 @@ const styles = StyleSheet.create({
   calendarHead: {
     width: 7,
     height: 1.5,
-    backgroundColor: '#BA7A1E',
+    backgroundColor: '#AFC4C8',
   },
   calendarBody: {
     width: 8,
     height: 6,
     borderWidth: 1,
-    borderColor: '#BA7A1E',
+    borderColor: '#AFC4C8',
     borderTopWidth: 0.6,
     borderRadius: 1,
   },
   closingText: {
-    color: '#9C671D',
-    fontSize: 8,
-    fontWeight: '600',
+    color: AgriColors.darkBrown,
+    fontSize: 9,
+    fontWeight: '800',
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: 7,
+    overflow: 'hidden',
+    backgroundColor: AgriColors.harvest,
   },
   matchLabel: {
-    color: AgriColors.success,
-    fontSize: 7,
-    fontWeight: '700',
-  },
-  sampleLabel: {
-    marginTop: 4,
-    color: '#93652D',
-    fontSize: 7,
+    color: AgriColors.sand,
+    fontSize: 9,
     fontWeight: '800',
-    letterSpacing: 0.4,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 7,
+    overflow: 'hidden',
+    backgroundColor: AgriColors.olive,
   },
   categorySection: {
     marginTop: 1,
@@ -1160,13 +1230,13 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#EAF2E6',
+    backgroundColor: '#EAF3F5',
   },
   agriPathMarkText: { color: AgriColors.success, fontSize: 10, fontWeight: '900' },
   agriPathCopy: { flex: 1 },
-  agriPathEyebrow: { color: AgriColors.success, fontSize: 7, fontWeight: '800', letterSpacing: 0.6 },
+  agriPathEyebrow: { color: AgriColors.success, fontSize: 9, fontWeight: '800', letterSpacing: 0.6 },
   agriPathTitle: { color: AgriColors.text, fontSize: 11, fontWeight: '800', marginTop: 2 },
-  agriPathSubtitle: { color: AgriColors.muted, fontSize: 8, lineHeight: 12, marginTop: 3 },
+  agriPathSubtitle: { color: AgriColors.muted, fontSize: 9, lineHeight: 14, marginTop: 3 },
   agriPathArrow: { color: AgriColors.muted, fontSize: 22 },
   categoryGrid: {
     marginTop: 10,
@@ -1185,12 +1255,12 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderWidth: 1,
-    borderColor: '#E9EEE7',
+    borderColor: '#D6E3E5',
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: AgriColors.paper,
-    shadowColor: '#193D31',
+    shadowColor: '#172024',
     shadowOpacity: 0.04,
     shadowRadius: 4,
     shadowOffset: { width: 0, height: 2 },
@@ -1198,8 +1268,8 @@ const styles = StyleSheet.create({
   },
   categoryLabel: {
     color: AgriColors.muted,
-    fontSize: 8,
-    lineHeight: 11,
+    fontSize: 9,
+    lineHeight: 13,
     textAlign: 'center',
   },
   graduationIcon: {
@@ -1273,8 +1343,8 @@ const styles = StyleSheet.create({
     gap: 9,
     borderTopWidth: 1,
     borderBottomWidth: 1,
-    borderColor: '#F1D58E',
-    backgroundColor: '#FFF5D9',
+    borderColor: AgriColors.harvest,
+    backgroundColor: AgriColors.harvest,
   },
   bellBox: {
     width: 32,
@@ -1282,7 +1352,7 @@ const styles = StyleSheet.create({
     borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#F7C34E',
+    backgroundColor: AgriColors.burgundy,
   },
   bellIcon: {
     width: 14,
@@ -1293,7 +1363,7 @@ const styles = StyleSheet.create({
     width: 4,
     height: 3,
     borderWidth: 1,
-    borderColor: '#7A5A18',
+    borderColor: AgriColors.sand,
     borderBottomWidth: 0,
     borderTopLeftRadius: 3,
     borderTopRightRadius: 3,
@@ -1302,7 +1372,7 @@ const styles = StyleSheet.create({
     width: 11,
     height: 9,
     borderWidth: 1,
-    borderColor: '#7A5A18',
+    borderColor: AgriColors.sand,
     borderTopLeftRadius: 5,
     borderTopRightRadius: 5,
     borderBottomLeftRadius: 2,
@@ -1313,23 +1383,23 @@ const styles = StyleSheet.create({
     height: 1,
     marginTop: 1,
     borderRadius: 2,
-    backgroundColor: '#7A5A18',
+    backgroundColor: AgriColors.sand,
   },
   deadlineCopy: {
     flex: 1,
   },
   deadlineTitle: {
-    color: '#765313',
+    color: '#172024',
     fontSize: 9,
     fontWeight: '700',
   },
   deadlineSubtitle: {
     marginTop: 2,
-    color: '#98763B',
-    fontSize: 8,
+    color: AgriColors.darkBrown,
+    fontSize: 9,
   },
   bannerArrow: {
-    color: '#8E6825',
+    color: '#172024',
     fontSize: 21,
     lineHeight: 24,
   },
@@ -1342,7 +1412,7 @@ const styles = StyleSheet.create({
   },
   inlineError: {
     marginTop: 7,
-    color: '#A33B32',
+    color: '#172024',
     fontSize: 10,
   },
   closingSection: {
@@ -1355,7 +1425,7 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     borderRadius: 13,
     backgroundColor: AgriColors.paper,
-    shadowColor: '#183B2D',
+    shadowColor: '#172024',
     shadowOpacity: 0.05,
     shadowRadius: 7,
     shadowOffset: { width: 0, height: 2 },
@@ -1380,7 +1450,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FFF0CA',
+    backgroundColor: '#EAF3F5',
   },
   closingCopy: {
     flex: 1,

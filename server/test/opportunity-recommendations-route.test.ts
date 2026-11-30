@@ -102,8 +102,10 @@ async function startRecommendationsServer(
   return `http://127.0.0.1:${address.port}/recommended`;
 }
 
-test('recommended route preserves the positive-only default and supports paged all-listing scores', async (context) => {
-  const matched = makeOpportunity('00000000-0000-4000-8000-000000000101');
+test('recommended route preserves matches and omits the legacy requirement field', async (context) => {
+  const matched = makeOpportunity('00000000-0000-4000-8000-000000000101', {
+    eligibilityRequirements: ['Internal legacy data'],
+  });
   const unmatched = makeOpportunity('00000000-0000-4000-8000-000000000102', {
     title: 'Business Administration Job',
     category: 'Job',
@@ -146,11 +148,12 @@ test('recommended route preserves the positive-only default and supports paged a
   assert.deepEqual(Object.keys(defaultBody).sort(), ['items', 'note', 'total']);
   assert.equal(defaultBody.total, 1);
   assert.equal(defaultBody.items[0]?.opportunity.id, matched.id);
+  assert.equal('eligibilityRequirements' in (defaultBody.items[0]?.opportunity ?? {}), false);
   assert.equal(typeof defaultBody.items[0]?.matchScore, 'number');
   assert.ok((defaultBody.items[0]?.matchReasons.length ?? 0) > 0);
   assert.equal(
     defaultBody.note,
-    'Matching signals are not an eligibility determination. Review each listing requirements.',
+    'Profile matches are based on available details and do not guarantee an application outcome.',
   );
 
   const allResponse = await fetch(`${url}?includeUnmatched=true&page=2&pageSize=1`);
@@ -168,6 +171,7 @@ test('recommended route preserves the positive-only default and supports paged a
   assert.equal(allBody.pageSize, 1);
   assert.equal(allBody.items[0]?.opportunity.id, unmatched.id);
   assert.equal(allBody.items[0]?.matchScore, 0);
+  assert.equal('eligibilityRequirements' in (allBody.items[0]?.opportunity ?? {}), false);
   assert.deepEqual(allBody.items[0]?.matchReasons, []);
   assert.equal(allBody.note, defaultBody.note);
   assert.equal(listCalls, 2);

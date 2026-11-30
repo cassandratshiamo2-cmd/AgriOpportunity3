@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { authenticatedApiRequest } from '@/services/api';
+import { toOpportunityRequirementList } from '@/services/opportunity-content';
 
 const categories = [
   'Bursary',
@@ -35,7 +36,6 @@ type AdminOpportunity = {
   organizationId: string | null;
   requirements: string[];
   educationRequirements: string[];
-  eligibilityRequirements: string[];
   skillsRequirements: string[];
   location: string;
   openingDate: string | null;
@@ -57,7 +57,6 @@ type OpportunityForm = {
   organizationId: string;
   requirements: string;
   educationRequirements: string;
-  eligibilityRequirements: string;
   skillsRequirements: string;
   location: string;
   openingDate: string;
@@ -79,7 +78,6 @@ const emptyForm: OpportunityForm = {
   organizationId: '',
   requirements: '',
   educationRequirements: '',
-  eligibilityRequirements: '',
   skillsRequirements: '',
   location: '',
   openingDate: '',
@@ -92,10 +90,6 @@ const emptyForm: OpportunityForm = {
   advertUrl: '',
   status: 'draft',
 };
-
-function toList(value: string): string[] {
-  return [...new Set(value.split(/[\n,]/).map((part) => part.trim()).filter(Boolean))];
-}
 
 function isHttpsUrl(value: string): boolean {
   try {
@@ -114,7 +108,6 @@ function toForm(opportunity: AdminOpportunity): OpportunityForm {
     organizationId: opportunity.organizationId ?? '',
     requirements: opportunity.requirements.join('\n'),
     educationRequirements: opportunity.educationRequirements.join('\n'),
-    eligibilityRequirements: opportunity.eligibilityRequirements.join('\n'),
     skillsRequirements: opportunity.skillsRequirements.join('\n'),
     location: opportunity.location,
     openingDate: opportunity.openingDate ?? '',
@@ -136,10 +129,9 @@ function toPayload(form: OpportunityForm) {
     category: form.category,
     organisation: form.organisation.trim(),
     organizationId: form.organizationId.trim() || null,
-    requirements: toList(form.requirements),
-    educationRequirements: toList(form.educationRequirements),
-    eligibilityRequirements: toList(form.eligibilityRequirements),
-    skillsRequirements: toList(form.skillsRequirements),
+    requirements: toOpportunityRequirementList(form.requirements),
+    educationRequirements: toOpportunityRequirementList(form.educationRequirements),
+    skillsRequirements: toOpportunityRequirementList(form.skillsRequirements),
     location: form.location.trim(),
     openingDate: form.openingDate.trim() || null,
     closingDate: form.closingDate.trim(),
@@ -166,6 +158,7 @@ export default function AdminOpportunitiesScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [officialApplicationUrlError, setOfficialApplicationUrlError] = useState<string | null>(null);
   const [form, setForm] = useState<OpportunityForm | null>(
     () => create === '1' ? { ...emptyForm } : null,
@@ -212,6 +205,7 @@ export default function AdminOpportunitiesScreen() {
 
   function startCreate() {
     setActionError(null);
+    setActionSuccess(null);
     setOfficialApplicationUrlError(null);
     setEditingId(null);
     setForm({ ...emptyForm });
@@ -219,6 +213,7 @@ export default function AdminOpportunitiesScreen() {
 
   function startEdit(opportunity: AdminOpportunity) {
     setActionError(null);
+    setActionSuccess(null);
     setOfficialApplicationUrlError(null);
     setEditingId(opportunity.id);
     setForm(toForm(opportunity));
@@ -245,11 +240,16 @@ export default function AdminOpportunitiesScreen() {
           { method: 'POST', body: JSON.stringify(toPayload({ ...form, status: 'draft' })) },
         );
       }
+      setActionSuccess(editingId
+        ? 'Opportunity changes saved.'
+        : 'Opportunity draft saved.');
       setForm(null);
       setEditingId(null);
       setReloadKey((value) => value + 1);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Unable to save this opportunity.');
+      setActionError(
+        error instanceof Error ? error.message : 'Unable to save this opportunity.',
+      );
     } finally {
       setIsSaving(false);
     }
@@ -353,6 +353,11 @@ export default function AdminOpportunitiesScreen() {
           ) : null}
         </View>
 
+        {actionSuccess ? (
+          <Text accessibilityLiveRegion="polite" style={styles.successText}>
+            {actionSuccess}
+          </Text>
+        ) : null}
         {actionError ? (
           <Text accessibilityLiveRegion="polite" style={styles.error}>{actionError}</Text>
         ) : null}
@@ -389,7 +394,6 @@ export default function AdminOpportunitiesScreen() {
             <FormInput label="Closing date (YYYY-MM-DD)" value={form.closingDate} onChangeText={(value) => updateForm('closingDate', value)} />
             <FormInput label="Requirements (one per line)" value={form.requirements} onChangeText={(value) => updateForm('requirements', value)} multiline />
             <FormInput label="Education requirements (one per line)" value={form.educationRequirements} onChangeText={(value) => updateForm('educationRequirements', value)} multiline />
-            <FormInput label="Eligibility requirements (one per line)" value={form.eligibilityRequirements} onChangeText={(value) => updateForm('eligibilityRequirements', value)} multiline />
             <FormInput label="Skills requirements (one per line)" value={form.skillsRequirements} onChangeText={(value) => updateForm('skillsRequirements', value)} multiline />
             <FormInput label="Funding benefits (optional)" value={form.fundingBenefits} onChangeText={(value) => updateForm('fundingBenefits', value)} multiline />
             <FormInput label="Application instructions (optional)" value={form.applicationInstructions} onChangeText={(value) => updateForm('applicationInstructions', value)} multiline />
@@ -437,7 +441,11 @@ export default function AdminOpportunitiesScreen() {
                 style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
                 {isSaving
                   ? <ActivityIndicator color={AgriColors.paper} />
-                  : <Text style={styles.primaryButtonText}>{editingId ? 'Save changes' : 'Save draft'}</Text>}
+                  : <Text style={styles.primaryButtonText}>
+                    {editingId
+                      ? 'Save changes'
+                      : 'Save draft'}
+                  </Text>}
               </Pressable>
             </View>
             <View style={styles.bottomSpace} />
@@ -620,6 +628,7 @@ function FormInput({
   onChangeText: (value: string) => void;
   multiline?: boolean;
   autoCapitalize?: 'none' | 'sentences';
+  keyboardType?: 'number-pad';
   error?: string;
 }) {
   return (
@@ -718,6 +727,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+    backgroundColor: AgriColors.canvas,
   },
   backButton: {
     width: 36,
@@ -727,17 +737,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: AgriColors.paper,
   },
-  backText: { color: AgriColors.forest, fontSize: 28, lineHeight: 30 },
+  backText: { color: AgriColors.text, fontSize: 28, lineHeight: 30 },
   headerCopy: { flex: 1 },
-  eyebrow: { color: AgriColors.success, fontSize: 8, fontWeight: '800', letterSpacing: 1 },
+  eyebrow: { color: AgriColors.muted, fontSize: 9, fontWeight: '800', letterSpacing: 1 },
   title: { color: AgriColors.text, fontSize: 18, fontWeight: '800' },
   addButton: {
     paddingHorizontal: 13,
     paddingVertical: 10,
     borderRadius: 11,
-    backgroundColor: AgriColors.forest,
+    backgroundColor: AgriColors.paper,
   },
-  addButtonText: { color: AgriColors.paper, fontSize: 11, fontWeight: '800' },
+  addButtonText: { color: AgriColors.forestDeep, fontSize: 11, fontWeight: '800' },
   scroll: { flex: 1 },
   listContent: { paddingHorizontal: 18, paddingBottom: 24 },
   formContent: { paddingHorizontal: 18, paddingBottom: 24 },
@@ -772,27 +782,38 @@ const styles = StyleSheet.create({
   },
   listingTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   listingCopy: { flex: 1, minWidth: 0 },
-  category: { color: AgriColors.success, fontSize: 8, fontWeight: '800', letterSpacing: 0.6 },
+  category: { color: AgriColors.success, fontSize: 9, fontWeight: '800', letterSpacing: 0.6 },
   listingTitle: { marginTop: 4, color: AgriColors.text, fontSize: 13, fontWeight: '800' },
   listingMeta: { marginTop: 3, color: AgriColors.muted, fontSize: 10 },
-  status: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 9, fontSize: 8, fontWeight: '800' },
-  draftStatus: { color: '#765517', backgroundColor: '#FFF1CF' },
-  publishedStatus: { color: '#236241', backgroundColor: '#E1F1E5' },
-  closedStatus: { color: '#5D6662', backgroundColor: '#E8ECE9' },
-  closingDate: { marginTop: 9, color: AgriColors.muted, fontSize: 9 },
+  status: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 9, fontSize: 9, fontWeight: '800' },
+  draftStatus: { color: AgriColors.darkBrown, backgroundColor: AgriColors.harvest },
+  publishedStatus: { color: AgriColors.sand, backgroundColor: AgriColors.olive },
+  closedStatus: { color: AgriColors.darkBrown, backgroundColor: AgriColors.paper },
+  closingDate: {
+    alignSelf: 'flex-start',
+    marginTop: 9,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 7,
+    overflow: 'hidden',
+    color: AgriColors.sand,
+    fontSize: 9,
+    fontWeight: '800',
+    backgroundColor: AgriColors.olive,
+  },
   listingActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 12, alignItems: 'center' },
-  actionButton: { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 9, backgroundColor: '#EEF2ED' },
+  actionButton: { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 9, backgroundColor: '#EAF3F5' },
   actionButtonPrimary: { backgroundColor: AgriColors.forest },
-  actionButtonDanger: { backgroundColor: '#FCE9E6' },
+  actionButtonDanger: { backgroundColor: '#E3F0F2' },
   actionText: { color: AgriColors.forest, fontSize: 9, fontWeight: '800' },
   actionTextPrimary: { color: AgriColors.paper },
-  actionTextDanger: { color: '#A33B32' },
+  actionTextDanger: { color: '#172024' },
   formHeading: { marginBottom: 14 },
   formTitle: { color: AgriColors.text, fontSize: 15, fontWeight: '800' },
   stateText: { marginTop: 5, color: AgriColors.muted, fontSize: 11, lineHeight: 16 },
   inputGroup: { marginBottom: 11 },
   inputLabel: { marginBottom: 5, color: AgriColors.text, fontSize: 10, fontWeight: '700' },
-  fieldError: { marginTop: 5, color: '#A33B32', fontSize: 10 },
+  fieldError: { marginTop: 5, color: '#172024', fontSize: 10 },
   input: {
     minHeight: 42,
     paddingHorizontal: 11,
@@ -806,10 +827,11 @@ const styles = StyleSheet.create({
   },
   multilineInput: { minHeight: 76, textAlignVertical: 'top' },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginBottom: 12 },
-  choiceChip: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, backgroundColor: '#E9EEE9' },
-  choiceChipSelected: { backgroundColor: AgriColors.forest },
+  choiceChip: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, backgroundColor: '#EAF3F5' },
+  choiceChipSelected: { backgroundColor: AgriColors.olive },
   choiceText: { color: AgriColors.text, fontSize: 9, fontWeight: '700' },
   choiceTextSelected: { color: AgriColors.paper },
+  successText: { color: AgriColors.success, fontSize: 10, lineHeight: 15, marginVertical: 6 },
   formActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 9, marginTop: 10 },
   primaryButton: {
     minHeight: 40,
@@ -822,9 +844,9 @@ const styles = StyleSheet.create({
     backgroundColor: AgriColors.forest,
   },
   primaryButtonText: { color: AgriColors.paper, fontSize: 10, fontWeight: '800' },
-  secondaryButton: { minHeight: 40, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, justifyContent: 'center', backgroundColor: '#E8ECE9' },
+  secondaryButton: { minHeight: 40, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, justifyContent: 'center', backgroundColor: '#EAF3F5' },
   secondaryButtonText: { color: AgriColors.forest, fontSize: 10, fontWeight: '800' },
-  error: { marginHorizontal: 18, marginBottom: 8, color: '#A33B32', fontSize: 10 },
+  error: { marginHorizontal: 18, marginBottom: 8, color: '#172024', fontSize: 10 },
   centered: { flex: 1, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 9, backgroundColor: AgriColors.canvas },
   emptyCard: { padding: 18, borderRadius: 14, backgroundColor: AgriColors.paper },
   listNote: { marginTop: 7, color: AgriColors.muted, fontSize: 9, textAlign: 'center' },
@@ -835,7 +857,7 @@ const styles = StyleSheet.create({
     padding: 22,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(20, 32, 25, 0.45)',
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
   },
   confirmDialog: {
     width: '100%',
@@ -853,7 +875,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#A33B32',
+    backgroundColor: '#172024',
   },
   deleteConfirmText: { color: AgriColors.paper, fontSize: 10, fontWeight: '800' },
   pressed: { opacity: 0.72 },

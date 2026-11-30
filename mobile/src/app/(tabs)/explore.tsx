@@ -15,14 +15,9 @@ import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { apiRequest, authenticatedApiRequest } from '@/services/api';
 import {
-  MatchEligibilityDisclaimer,
+  MatchDisclaimer,
   type Opportunity,
 } from '@/components/opportunity-card';
-import {
-  filterReferenceOpportunities,
-  referenceOpportunities,
-} from '@/data/reference-opportunities';
-import { getReferenceSavedIds, toggleReferenceSavedId } from '@/services/reference-saved-store';
 
 const categories = [
   'Bursary',
@@ -232,18 +227,15 @@ function ExploreContent({
     profileRequired?: boolean;
   } | null>(null);
   const [savedIds, setSavedIds] = useState<string[]>([]);
-  const [sampleSavedIds, setSampleSavedIds] = useState<string[]>([]);
-  const [sampleSavedOwnerId, setSampleSavedOwnerId] = useState<string | null>(null);
   const [savedOwnerId, setSavedOwnerId] = useState<string | null>(null);
   const [savedLoadError, setSavedLoadError] = useState<string | null>(null);
   const [busySaveId, setBusySaveId] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const ownerId = user?.id ?? 'demo';
-  const savedSet = useMemo(() => new Set([
-    ...(user && savedOwnerId === ownerId ? savedIds : []),
-    ...(sampleSavedOwnerId === ownerId ? sampleSavedIds : []),
-  ]), [ownerId, sampleSavedIds, sampleSavedOwnerId, savedIds, savedOwnerId, user]);
+  const savedSet = useMemo(
+    () => new Set(user && savedOwnerId === user.id ? savedIds : []),
+    [savedIds, savedOwnerId, user],
+  );
   const requestKey = [
     category ?? '',
     closingFirst,
@@ -299,34 +291,8 @@ function ExploreContent({
     void withRequestTimeout(request)
       .then(async (response) => {
         if (!active) return;
-        if (response.items.length > 0) {
-          setItems(response.items);
-          setTotal(response.total);
-        } else {
-          if (user) {
-            setItems([]);
-            setTotal(0);
-            setRequestResult({
-              key: requestKey,
-              error: null,
-              matchError: response.matchError,
-              profileRequired: response.profileRequired,
-            });
-            return;
-          }
-          const { items: publishedItems } = await apiRequest<OpportunitiesResponse>(
-            '/opportunities?page=1&pageSize=1',
-          );
-          const fallback = publishedItems.length > 0 ? [] : referenceOpportunities;
-          if (!active) return;
-          const filtered = filterReferenceOpportunities(fallback, {
-            search: submittedSearch,
-            category,
-            location: submittedLocation,
-          });
-          setItems(filtered);
-          setTotal(filtered.length);
-        }
+        setItems(response.items);
+        setTotal(response.total);
         setRequestResult({
           key: requestKey,
           error: null,
@@ -364,12 +330,6 @@ function ExploreContent({
 
   useEffect(() => {
     let active = true;
-    void getReferenceSavedIds(ownerId).then((ids) => {
-      if (active) {
-        setSampleSavedOwnerId(ownerId);
-        setSampleSavedIds(ids);
-      }
-    });
     if (!user) {
       return () => {
         active = false;
@@ -400,7 +360,7 @@ function ExploreContent({
     return () => {
       active = false;
     };
-  }, [ownerId, reloadKey, user]);
+  }, [reloadKey, user]);
 
   const retry = useCallback(() => {
     setReloadKey((value) => value + 1);
@@ -444,24 +404,6 @@ function ExploreContent({
   }
 
   async function toggleSaved(opportunity: Opportunity) {
-    if (opportunity.isSample) {
-      setBusySaveId(opportunity.id);
-      setSaveError(null);
-      try {
-        const ids = await toggleReferenceSavedId(ownerId, opportunity.id);
-        setSampleSavedOwnerId(ownerId);
-        setSampleSavedIds(ids);
-      } catch (requestError) {
-        setSaveError(
-          requestError instanceof Error
-            ? requestError.message
-            : 'Unable to save this sample/reference listing.',
-        );
-      } finally {
-        setBusySaveId(null);
-      }
-      return;
-    }
     if (!user) {
       setSaveError('Sign in to save opportunities.');
       return;
@@ -697,7 +639,7 @@ function ExploreContent({
                 ? recommended
                   ? 'No published opportunities match your profile yet. Browse all opportunities or update your profile.'
                   : 'No published opportunities match these filters yet. Try another category or check back later.'
-                : 'No published opportunities are available. Clearly labeled sample/reference listings are shown for demonstration.'}
+                : 'No published opportunities match these filters yet. Try another category or check back later.'}
             </Text>
           </View>
         ) : (
@@ -819,9 +761,6 @@ function ExploreOpportunityCard({
         onPress={onOpen}
         style={({ pressed }) => [styles.cardDetails, pressed && styles.pressed]}>
         <View style={styles.cardCopy}>
-          {opportunity.isSample ? (
-            <Text style={styles.sampleLabel}>SAMPLE / REFERENCE LISTING</Text>
-          ) : null}
           <Text numberOfLines={2} style={styles.opportunityTitle}>{opportunity.title}</Text>
           <Text numberOfLines={1} style={styles.opportunityOrganisation}>
             {opportunity.organisation}
@@ -842,13 +781,9 @@ function ExploreOpportunityCard({
               ? opportunity.matchReasons.join(' ')
               : 'No profile criteria matched this opportunity.'}
           </Text>
-          <MatchEligibilityDisclaimer />
+          <MatchDisclaimer />
         </>
       ) : null}
-      {opportunity.isSample && !opportunity.matchReasons?.length ? (
-        <Text style={styles.matchReason}>Sample/reference listing; not a verified vacancy.</Text>
-      ) : null}
-
       <View style={styles.cardFooter}>
         <View style={styles.closingDate}>
           <CalendarIcon />
@@ -925,7 +860,7 @@ const styles = StyleSheet.create({
     paddingBottom: 92,
   },
   title: {
-    color: AgriColors.text,
+    color: AgriColors.burgundy,
     fontSize: 20,
     lineHeight: 24,
     fontWeight: '700',
@@ -1023,22 +958,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     borderWidth: 1,
-    borderColor: '#DCE7DB',
+    borderColor: '#D6E3E5',
     borderRadius: 12,
-    backgroundColor: '#F5F8F4',
+    backgroundColor: '#EAF3F5',
   },
   filterChipSelected: {
-    borderColor: '#B8D6A8',
-    backgroundColor: '#EAF4E5',
+    borderColor: AgriColors.olive,
+    backgroundColor: AgriColors.olive,
   },
   filterChipText: {
-    color: '#586A62',
+    color: '#172024',
     fontSize: 11,
     lineHeight: 16,
     fontWeight: '600',
   },
   filterChipTextSelected: {
-    color: AgriColors.forest,
+    color: AgriColors.sand,
     fontWeight: '700',
   },
   filterChevron: {
@@ -1108,10 +1043,10 @@ const styles = StyleSheet.create({
     padding: 18,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: '#E2E7DF',
+    borderColor: AgriColors.border,
     backgroundColor: AgriColors.paper,
-    shadowColor: '#0F2D22',
-    shadowOpacity: 0.06,
+    shadowColor: '#172024',
+    shadowOpacity: 0.12,
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 8 },
     elevation: 2,
@@ -1134,16 +1069,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bursaryIcon: {
-    backgroundColor: '#E1F0DE',
+    backgroundColor: AgriColors.olive,
   },
   internshipIcon: {
-    backgroundColor: '#FFF0D0',
+    backgroundColor: AgriColors.harvest,
   },
   learnershipIcon: {
-    backgroundColor: '#DFEDF1',
+    backgroundColor: AgriColors.burgundy,
   },
   programmeIcon: {
-    backgroundColor: '#F5E7DC',
+    backgroundColor: AgriColors.darkBrown,
   },
   cardCopy: {
     minWidth: 0,
@@ -1161,18 +1096,10 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 12,
     overflow: 'hidden',
-    backgroundColor: '#E8F1DB',
-    color: AgriColors.forest,
+    backgroundColor: AgriColors.olive,
+    color: AgriColors.sand,
     fontSize: 11,
     fontWeight: '700',
-  },
-  sampleLabel: {
-    marginTop: 3,
-    color: '#93652D',
-    fontSize: 6,
-    lineHeight: 8,
-    fontWeight: '800',
-    letterSpacing: 0.3,
   },
   opportunityTitle: {
     color: AgriColors.text,
@@ -1182,7 +1109,7 @@ const styles = StyleSheet.create({
   },
   opportunityOrganisation: {
     marginTop: 4,
-    color: '#485C52',
+    color: '#172024',
     fontSize: 13,
     lineHeight: 18,
   },
@@ -1194,7 +1121,7 @@ const styles = StyleSheet.create({
   },
   opportunityDescription: {
     marginTop: 10,
-    color: '#5A675F',
+    color: '#52646A',
     fontSize: 13,
     lineHeight: 20,
   },
@@ -1204,17 +1131,17 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#F0F4EE',
+    backgroundColor: '#EAF3F5',
     marginLeft: 'auto',
   },
   saveButtonSelected: {
-    backgroundColor: '#E8F1DB',
+    backgroundColor: AgriColors.olive,
   },
   bookmark: {
     width: 12,
     height: 16,
     borderWidth: 1.3,
-    borderColor: '#5E6F66',
+    borderColor: '#52646A',
     borderBottomLeftRadius: 2,
     borderBottomRightRadius: 2,
     borderTopLeftRadius: 2,
@@ -1222,8 +1149,8 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
   },
   bookmarkSelected: {
-    borderColor: AgriColors.success,
-    backgroundColor: '#CDE5B3',
+    borderColor: AgriColors.sand,
+    backgroundColor: AgriColors.sand,
   },
   matchReason: {
     marginTop: 10,
@@ -1235,7 +1162,7 @@ const styles = StyleSheet.create({
     marginTop: 14,
     paddingTop: 14,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#E2E7DF',
+    borderTopColor: '#D6E3E5',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1256,7 +1183,7 @@ const styles = StyleSheet.create({
   calendarHead: {
     width: 7,
     height: 2,
-    backgroundColor: '#B77C1C',
+    backgroundColor: '#AFC4C8',
     position: 'absolute',
     top: 0,
   },
@@ -1264,16 +1191,21 @@ const styles = StyleSheet.create({
     width: 9,
     height: 7,
     borderWidth: 1,
-    borderColor: '#B77C1C',
+    borderColor: '#AFC4C8',
     borderTopWidth: 0.6,
     borderRadius: 2,
     position: 'absolute',
     bottom: 1,
   },
   closingText: {
-    color: '#7E5C2A',
+    color: AgriColors.darkBrown,
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '800',
+    paddingHorizontal: 7,
+    paddingVertical: 5,
+    borderRadius: 7,
+    overflow: 'hidden',
+    backgroundColor: AgriColors.harvest,
   },
   viewButton: {
     paddingHorizontal: 16,
@@ -1299,7 +1231,7 @@ const styles = StyleSheet.create({
     width: 13,
     height: 8,
     borderWidth: 1,
-    borderColor: AgriColors.success,
+    borderColor: AgriColors.sand,
     transform: [{ rotate: '45deg' }, { scale: 0.75 }],
   },
   capBase: {
@@ -1309,7 +1241,7 @@ const styles = StyleSheet.create({
     height: 5,
     borderWidth: 1,
     borderTopWidth: 0,
-    borderColor: AgriColors.success,
+    borderColor: AgriColors.sand,
     borderBottomLeftRadius: 5,
     borderBottomRightRadius: 5,
   },
@@ -1319,7 +1251,7 @@ const styles = StyleSheet.create({
     right: 2,
     width: 1,
     height: 6,
-    backgroundColor: AgriColors.success,
+    backgroundColor: AgriColors.sand,
     transform: [{ rotate: '-15deg' }],
   },
   briefcaseIcon: {
@@ -1331,7 +1263,7 @@ const styles = StyleSheet.create({
     width: 7,
     height: 3,
     borderWidth: 1,
-    borderColor: AgriColors.success,
+    borderColor: AgriColors.sand,
     borderBottomWidth: 0,
     borderTopLeftRadius: 2,
     borderTopRightRadius: 2,
@@ -1340,7 +1272,7 @@ const styles = StyleSheet.create({
     width: 15,
     height: 9,
     borderWidth: 1,
-    borderColor: AgriColors.success,
+    borderColor: AgriColors.sand,
     borderRadius: 2,
     alignItems: 'center',
   },
@@ -1348,7 +1280,7 @@ const styles = StyleSheet.create({
     width: 4,
     height: 2,
     borderWidth: 0.7,
-    borderColor: AgriColors.success,
+    borderColor: AgriColors.sand,
     borderTopWidth: 0,
   },
   feedbackCard: {
@@ -1402,7 +1334,7 @@ const styles = StyleSheet.create({
   },
   saveError: {
     marginTop: 8,
-    color: '#A33B32',
+    color: '#172024',
     fontSize: 10,
   },
   pressed: {

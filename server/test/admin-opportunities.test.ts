@@ -104,11 +104,15 @@ test('admin opportunity list includes draft, published and archived records', as
 
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
-    items: expected.map((opportunity) => ({
-      ...opportunity,
-      createdAt: opportunity.createdAt.toISOString(),
-      updatedAt: opportunity.updatedAt.toISOString(),
-    })),
+    items: expected.map((opportunity) => {
+      const { eligibilityRequirements, ...publicOpportunity } = opportunity;
+      void eligibilityRequirements;
+      return {
+        ...publicOpportunity,
+        createdAt: opportunity.createdAt.toISOString(),
+        updatedAt: opportunity.updatedAt.toISOString(),
+      };
+    }),
     total: expected.length,
     page: 1,
     pageSize: 10,

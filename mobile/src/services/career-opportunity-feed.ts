@@ -52,7 +52,7 @@ export async function loadCareerPathOpportunityFeed(
     }
 
     const published = publishedItems.filter(
-      (opportunity) => !opportunity.isSample && opportunity.category === category,
+      (opportunity) => opportunity.category === category,
     );
     const matchById = new Map<string, RecommendedOpportunity>();
     if (fetchRecommended) {
@@ -101,7 +101,7 @@ export function getCareerMilestoneOpportunities(
     (category) => (opportunitiesByCategory.get(category) ?? [])
       .filter((opportunity) => opportunity.category === category),
   ).filter((opportunity) => {
-    if (opportunity.isSample || seen.has(opportunity.id)) return false;
+    if (seen.has(opportunity.id)) return false;
     seen.add(opportunity.id);
     return true;
   });

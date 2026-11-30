@@ -13,6 +13,7 @@ import {
 } from '../db/schema/opportunity-search.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { buildOpportunityMatch } from '../services/opportunity-matching.js';
+import { toPublicOpportunity } from '../services/opportunity-api-response.js';
 import {
   getOpportunityListingSort,
   opportunityCategorySchema as categorySchema,
@@ -196,12 +197,14 @@ export function createRecommendedOpportunityHandler(
             right.matchScore - left.matchScore ||
             left.opportunity.closingDate.localeCompare(right.opportunity.closingDate)));
     response.json({
-      items: includeUnmatched
-        ? results
-        : results.slice(0, 20),
+      items: (includeUnmatched ? results : results.slice(0, 20))
+        .map((item) => ({
+          ...item,
+          opportunity: toPublicOpportunity(item.opportunity),
+        })),
       total: includeUnmatched ? listings.total : results.length,
       ...(includeUnmatched ? { page, pageSize } : {}),
-      note: 'Matching signals are not an eligibility determination. Review each listing requirements.',
+      note: 'Profile matches are based on available details and do not guarantee an application outcome.',
     });
   };
 }
@@ -273,7 +276,12 @@ export function createPublicOpportunityListHandler(
       return;
     }
     const result = await store.list(parsedFilters.filters, page, pageSize, sort);
-    response.json({ ...result, page, pageSize });
+    response.json({
+      ...result,
+      items: result.items.map(toPublicOpportunity),
+      page,
+      pageSize,
+    });
   };
 }
 
@@ -302,7 +310,7 @@ router.get('/:id', async (request, response) => {
     response.status(404).json({ error: 'Opportunity not found.' });
     return;
   }
-  response.json({ opportunity });
+  response.json({ opportunity: toPublicOpportunity(opportunity) });
 });
 
 router.use(createOpportunityWriteRouter());

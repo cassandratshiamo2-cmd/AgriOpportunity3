@@ -87,7 +87,7 @@ test('unauthorised, paused, or expired-permission sources are rejected', () => {
   }
 });
 
-test('missing eligibility, location, or application information is held', () => {
+test('missing qualification, location, or application information is held', () => {
   const result = decideAutomaticPublication({
     ...candidate,
     eligibilityRequirements: [],
@@ -97,7 +97,7 @@ test('missing eligibility, location, or application information is held', () => 
     applicationInstructions: null,
   }, source, { now });
   assert.equal(result.outcome, 'hold');
-  assert.ok(result.reasonCodes.includes('ELIGIBILITY_CLEAR'));
+  assert.ok(result.reasonCodes.includes('REQUIREMENTS_CLEAR'));
   assert.ok(result.reasonCodes.includes('LOCATION_PRESENT'));
   assert.ok(result.reasonCodes.includes('APPLICATION_INSTRUCTIONS_CLEAR'));
 });

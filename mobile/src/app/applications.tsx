@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -57,6 +57,8 @@ function isUnauthorized(error: unknown): boolean {
 
 export default function ApplicationsScreen() {
   const router = useRouter();
+  const { applicationId: focusedApplicationId } =
+    useLocalSearchParams<{ applicationId?: string }>();
   const { user, isLoading: isAuthLoading } = useAuth();
   const [request, setRequest] = useState<ApplicationRequest | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -89,6 +91,14 @@ export default function ApplicationsScreen() {
 
   const currentRequest = user && request?.ownerId === user.id ? request : null;
   const items = currentRequest?.status === 'ready' ? currentRequest.items : [];
+  const focusedEntry = focusedApplicationId
+    ? items.find((entry) => entry.application.id === focusedApplicationId)
+    : undefined;
+  const displayItems = focusedEntry
+    ? [focusedEntry, ...items.filter(
+      (entry) => entry.application.id !== focusedApplicationId,
+    )]
+    : items;
   const isLoading = isAuthLoading || Boolean(user && !currentRequest);
   const isError = currentRequest?.status === 'error';
 
@@ -113,6 +123,28 @@ export default function ApplicationsScreen() {
       updateEntry(applicationId, (entry) => ({ ...entry, application }));
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Unable to update tracker status.');
+    } finally {
+      setBusyApplicationId(null);
+    }
+  }
+
+  async function deleteEntry(applicationId: string): Promise<boolean> {
+    setBusyApplicationId(applicationId);
+    setActionError(null);
+    try {
+      await authenticatedApiRequest<void>(
+        `/applications/${encodeURIComponent(applicationId)}`,
+        { method: 'DELETE' },
+      );
+      setRequest((current) => current && current.status === 'ready'
+        ? { ...current, items: current.items.filter(
+          (entry) => entry.application.id !== applicationId,
+        ) }
+        : current);
+      return true;
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Unable to remove this tracker entry.');
+      return false;
     } finally {
       setBusyApplicationId(null);
     }
@@ -220,10 +252,11 @@ export default function ApplicationsScreen() {
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}>
-            {items.map((entry) => (
+            {displayItems.map((entry) => (
               <ApplicationCard
                 key={entry.application.id}
                 entry={entry}
+                isFocused={entry.application.id === focusedApplicationId}
                 isBusy={busyApplicationId === entry.application.id}
                 onOpen={() => router.push({
                   pathname: '/opportunity/[id]',
@@ -233,6 +266,7 @@ export default function ApplicationsScreen() {
                   void changeStatus(entry.application.id, status)}
                 onChecklistChange={(checklist) =>
                   saveChecklist(entry.application.id, checklist)}
+                onDelete={() => deleteEntry(entry.application.id)}
               />
             ))}
             <Text style={styles.disclaimer}>
@@ -247,19 +281,24 @@ export default function ApplicationsScreen() {
 
 function ApplicationCard({
   entry,
+  isFocused,
   isBusy,
   onOpen,
   onStatusChange,
   onChecklistChange,
+  onDelete,
 }: {
   entry: ApplicationEntry;
+  isFocused: boolean;
   isBusy: boolean;
   onOpen: () => void;
   onStatusChange: (status: ApplicationStatus) => void;
   onChecklistChange: (checklist: ChecklistItem[]) => Promise<void>;
+  onDelete: () => Promise<boolean>;
 }) {
   const [newTask, setNewTask] = useState('');
   const [isAddTaskOpen, setIsAddTaskOpen] = useState(false);
+  const [isRemoveOpen, setIsRemoveOpen] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
   const checklistProgress = getChecklistProgress(entry.checklist);
 
@@ -288,7 +327,7 @@ function ApplicationCard({
   }
 
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, isFocused && styles.focusedCard]}>
       <Pressable
         accessibilityRole="button"
         onPress={onOpen}
@@ -378,6 +417,17 @@ function ApplicationCard({
           <Text style={styles.addTaskText}>Add</Text>
         </Pressable>
       </View>
+      <View style={styles.removeEntryRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Remove ${entry.opportunity.title} from tracker`}
+          accessibilityState={{ disabled: isBusy }}
+          disabled={isBusy}
+          onPress={() => setIsRemoveOpen(true)}
+          style={({ pressed }) => [styles.removeEntryButton, pressed && styles.pressed]}>
+          <Text style={styles.removeEntryText}>Remove from tracker</Text>
+        </Pressable>
+      </View>
       <Modal
         animationType="fade"
         transparent
@@ -429,6 +479,48 @@ function ApplicationCard({
           </View>
         </View>
       </Modal>
+      <Modal
+        animationType="fade"
+        transparent
+        visible={isRemoveOpen}
+        onRequestClose={() => {
+          if (!isBusy) setIsRemoveOpen(false);
+        }}>
+        <View style={styles.taskModalBackdrop}>
+          <View style={styles.taskModal}>
+            <Text style={styles.taskModalTitle}>Remove from tracker?</Text>
+            <Text style={styles.taskModalDescription}>
+              This removes your tracker entry and its preparation checklist. The opportunity listing will not be deleted.
+            </Text>
+            <View style={styles.taskModalActions}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isBusy}
+                onPress={() => setIsRemoveOpen(false)}
+                style={({ pressed }) => [styles.taskModalCancel, pressed && styles.pressed]}>
+                <Text style={styles.taskModalCancelText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isBusy}
+                onPress={() => {
+                  void onDelete().then((removed) => {
+                    if (removed) setIsRemoveOpen(false);
+                  });
+                }}
+                style={({ pressed }) => [
+                  styles.removeEntryConfirm,
+                  isBusy && styles.addTaskButtonDisabled,
+                  pressed && styles.pressed,
+                ]}>
+                <Text style={styles.removeEntryConfirmText}>
+                  {isBusy ? 'Removing…' : 'Remove'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -450,7 +542,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 12,
     paddingBottom: 14,
-    backgroundColor: AgriColors.paper,
+    backgroundColor: AgriColors.canvas,
     borderBottomWidth: 1,
     borderBottomColor: AgriColors.border,
   },
@@ -497,6 +589,10 @@ const styles = StyleSheet.create({
     backgroundColor: AgriColors.paper,
     gap: 10,
   },
+  focusedCard: {
+    borderColor: AgriColors.olive,
+    borderWidth: 2,
+  },
   opportunityLink: {
     paddingBottom: 4,
   },
@@ -542,8 +638,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   statusChipSelected: {
-    backgroundColor: AgriColors.forest,
-    borderColor: AgriColors.forest,
+    backgroundColor: AgriColors.olive,
+    borderColor: AgriColors.olive,
   },
   statusText: {
     color: AgriColors.muted,
@@ -606,6 +702,36 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'flex-end',
   },
+  removeEntryRow: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: AgriColors.border,
+    paddingTop: 6,
+    alignItems: 'flex-end',
+  },
+  removeEntryButton: {
+    minHeight: 34,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  removeEntryText: {
+    color: '#172024',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  removeEntryConfirm: {
+    minHeight: 40,
+    minWidth: 84,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#172024',
+  },
+  removeEntryConfirmText: {
+    color: AgriColors.paper,
+    fontSize: 11,
+    fontWeight: '700',
+  },
   addTaskButton: {
     minHeight: 38,
     minWidth: 64,
@@ -629,7 +755,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   removeTaskText: {
-    color: '#A63732',
+    color: '#172024',
     fontSize: 10,
     fontWeight: '600',
   },
@@ -667,7 +793,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   taskModalError: {
-    color: '#A63732',
+    color: '#172024',
     fontSize: 11,
   },
   taskModalActions: {
@@ -720,7 +846,7 @@ const styles = StyleSheet.create({
   errorMessage: {
     paddingHorizontal: 16,
     paddingTop: 10,
-    color: '#A63732',
+    color: '#172024',
     fontSize: 12,
   },
   primaryButton: {

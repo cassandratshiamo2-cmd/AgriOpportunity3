@@ -7,7 +7,7 @@ const weights = {
   fieldOfStudy: 15,
   educationLevel: 10,
   qualification: 10,
-  studyEligibility: 10,
+  studyDetails: 10,
   skills: 15,
   interests: 15,
   opportunityCategories: 10,
@@ -129,16 +129,9 @@ export function buildOpportunityMatch(
     { label: 'category', text: opportunity.category },
     { label: 'requirements', text: opportunity.requirements.join(' ') },
     { label: 'requirements', text: opportunity.educationRequirements.join(' ') },
-    { label: 'requirements', text: opportunity.eligibilityRequirements.join(' ') },
     { label: 'requirements', text: opportunity.skillsRequirements.join(' ') },
   ];
   const educationSources = [
-    { label: 'requirements', text: opportunity.educationRequirements.join(' ') },
-    { label: 'requirements', text: opportunity.eligibilityRequirements.join(' ') },
-    { label: 'requirements', text: opportunity.requirements.join(' ') },
-  ];
-  const eligibilitySources = [
-    { label: 'requirements', text: opportunity.eligibilityRequirements.join(' ') },
     { label: 'requirements', text: opportunity.educationRequirements.join(' ') },
     { label: 'requirements', text: opportunity.requirements.join(' ') },
   ];
@@ -155,7 +148,6 @@ export function buildOpportunityMatch(
   ];
   const allText = joinSourceText(allTextSources);
   const educationText = joinSourceText(educationSources);
-  const eligibilityText = joinSourceText(eligibilitySources);
   const skillsText = joinSourceText(skillsSources);
   const interestText = joinSourceText(interestSources);
   const legacyCategories = profile.interests.filter((interest) =>
@@ -166,10 +158,8 @@ export function buildOpportunityMatch(
   const careerInterests = profile.interests.filter((interest) =>
     !legacyCategories.includes(interest),
   );
-  const preferredProvinces = profile.preferredProvinces.length
-    ? profile.preferredProvinces
-    : profile.location ? [profile.location] : [];
-  const studyEligibilityValues = [
+  const preferredProvinces = profile.preferredProvinces;
+  const studyDetailValues = [
     profile.studyStatus,
     profile.yearOfStudy ? `Year ${profile.yearOfStudy}` : null,
     profile.expectedGraduationYear
@@ -204,10 +194,10 @@ export function buildOpportunityMatch(
       reason: (matched) => describeMatches('qualification', matched, educationSources),
     },
     {
-      weight: weights.studyEligibility,
-      values: studyEligibilityValues,
-      text: eligibilityText,
-      reason: (matched) => describeMatches('study details', matched, eligibilitySources),
+      weight: weights.studyDetails,
+      values: studyDetailValues,
+      text: educationText,
+      reason: (matched) => describeMatches('study details', matched, educationSources),
     },
     {
       weight: weights.skills,

@@ -1,5 +1,5 @@
-import { useLocalSearchParams, usePreventRemove, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useFocusEffect, useLocalSearchParams, usePreventRemove, useRouter } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -14,7 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
-import { authenticatedApiRequest } from '@/services/api';
+import { authenticatedApiRequest, getApiHostCategory } from '@/services/api';
 import {
   agriculturalInterestOptions,
   educationLevelOptions,
@@ -26,6 +26,7 @@ import {
   createProfileSectionDraft,
   getProfileSectionTitle,
   isProfileSectionKey,
+  reconcileProfileSectionDraft,
   resetProfileSectionDraft,
   saveProfileSection,
   type EditableProfile,
@@ -33,7 +34,10 @@ import {
   type ProfileSectionKey,
 } from '@/services/profile-section-editing';
 
-type ProfileResponse = { profile: EditableProfile; completion: number };
+type ProfileResponse = {
+  profile: EditableProfile & { userId: string };
+  completion: number;
+};
 type ProfileLoadState = {
   requestKey: string;
   profile?: EditableProfile;
@@ -45,6 +49,48 @@ type Choice = string | { value: string; label: string };
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Unable to save these profile changes.';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function logProfileGetDiagnostics(
+  succeeded: boolean,
+  response: unknown,
+  currentUserId: string | null,
+) {
+  if (process.env.NODE_ENV !== 'development') return;
+
+  const responseObject = isRecord(response) ? response : null;
+  const profile = responseObject && isRecord(responseObject.profile)
+    ? responseObject.profile
+    : null;
+  console.info('[AgriOpportunity profile diagnostics] GET /api/profile', {
+    succeeded,
+    hasProfileObject: Boolean(profile),
+    hasFullName: typeof profile?.fullName === 'string' &&
+      profile.fullName.trim().length > 0,
+    hasLocation: typeof profile?.location === 'string' &&
+      profile.location.trim().length > 0,
+    belongsToCurrentUser: Boolean(
+      profile && currentUserId && profile.userId === currentUserId,
+    ),
+    apiHostCategory: getApiHostCategory(),
+  });
+}
+
+async function loadProfileWithDiagnostics(
+  currentUserId: string | null,
+): Promise<ProfileResponse> {
+  try {
+    const response = await authenticatedApiRequest<ProfileResponse>('/profile');
+    logProfileGetDiagnostics(true, response, currentUserId);
+    return response;
+  } catch (error) {
+    logProfileGetDiagnostics(false, null, currentUserId);
+    throw error;
+  }
 }
 
 function appendUnique(values: string[], value: string): string[] {
@@ -80,28 +126,46 @@ export default function ProfileSectionScreen() {
   const loadError = currentLoadState?.error ?? null;
   const isLoading = isAuthLoading || Boolean(user && section && !currentLoadState);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     let active = true;
-    if (isAuthLoading || !user || !section) return () => { active = false; };
-    void authenticatedApiRequest<ProfileResponse>('/profile')
+    if (isAuthLoading || !user || !section) {
+      return () => { active = false; };
+    }
+    void loadProfileWithDiagnostics(user.id)
       .then(({ profile: loadedProfile }) => {
         if (!active) return;
-        const loadedDraft = createProfileSectionDraft(loadedProfile);
-        setLoadState({
-          requestKey,
-          profile: loadedProfile,
-          draft: loadedDraft,
-          savedDraft: loadedDraft,
+        setLoadState((current) => {
+          const previous = current?.requestKey === requestKey ? current : null;
+          const { draft: nextDraft, savedDraft: nextSavedDraft } =
+            reconcileProfileSectionDraft(
+              loadedProfile,
+              previous?.draft,
+              previous?.savedDraft,
+            );
+          return {
+            requestKey,
+            profile: loadedProfile,
+            draft: nextDraft,
+            savedDraft: nextSavedDraft,
+          };
         });
+        setSaveError(null);
       })
       .catch((error: unknown) => {
-        if (active) setLoadState({ requestKey, error: getErrorMessage(error) });
+        if (!active) return;
+        const message = getErrorMessage(error);
+        setLoadState((current) =>
+          current?.requestKey === requestKey && current.profile
+            ? current
+            : { requestKey, error: message },
+        );
+        setSaveError(`Unable to refresh your saved profile details. ${message}`);
       });
 
     return () => {
       active = false;
     };
-  }, [isAuthLoading, requestKey, section, user]);
+  }, [isAuthLoading, requestKey, section, user]));
 
   const isDirty = Boolean(
     (draft && savedDraft && JSON.stringify(draft) !== JSON.stringify(savedDraft)) ||
@@ -715,6 +779,7 @@ const styles = StyleSheet.create({
     gap: 14,
     paddingHorizontal: 20,
     paddingVertical: 12,
+    backgroundColor: AgriColors.canvas,
   },
   backButton: {
     width: 44,
@@ -723,11 +788,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: AgriColors.paper,
-    borderWidth: 1,
-    borderColor: AgriColors.border,
   },
   backArrow: {
-    color: AgriColors.forest,
+    color: AgriColors.text,
     fontSize: 30,
     lineHeight: 34,
     marginTop: -3,
@@ -736,7 +799,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   eyebrow: {
-    color: AgriColors.success,
+    color: AgriColors.muted,
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 1,
@@ -806,14 +869,14 @@ const styles = StyleSheet.create({
   },
   selectedChip: {
     borderColor: AgriColors.success,
-    backgroundColor: '#E8F2E9',
+    backgroundColor: AgriColors.olive,
   },
   chipText: {
     color: AgriColors.text,
     fontSize: 12,
   },
   selectedChipText: {
-    color: AgriColors.forest,
+    color: AgriColors.sand,
     fontWeight: '700',
   },
   preferenceRow: {
@@ -849,7 +912,7 @@ const styles = StyleSheet.create({
   },
   checkboxSelected: {
     borderColor: AgriColors.success,
-    backgroundColor: AgriColors.success,
+    backgroundColor: AgriColors.olive,
   },
   checkmark: {
     color: AgriColors.paper,
@@ -902,7 +965,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 16,
     borderRadius: 12,
-    backgroundColor: '#A63D37',
+    backgroundColor: '#172024',
   },
   discardButtonText: {
     color: AgriColors.paper,
@@ -917,7 +980,7 @@ const styles = StyleSheet.create({
   },
   errorText: {
     marginTop: 12,
-    color: '#A63D37',
+    color: '#172024',
     fontSize: 13,
     lineHeight: 19,
   },

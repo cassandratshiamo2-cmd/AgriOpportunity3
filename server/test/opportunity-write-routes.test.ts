@@ -74,6 +74,7 @@ function createHarness(
     (options.records ?? []).map((record) => [record.id, { ...record }]),
   );
   const notifications: string[] = [];
+  const reminderSyncRequests: string[] = [];
   const storeCalls = { find: 0, create: 0, update: 0 };
   let nextId = 300;
 
@@ -127,6 +128,9 @@ function createHarness(
     async notifyPublished(opportunity) {
       notifications.push(opportunity.id);
     },
+    requestDeadlineReminderSync() {
+      reminderSyncRequests.push('requested');
+    },
   }));
   app.use(errorHandler);
 
@@ -160,7 +164,7 @@ function createHarness(
     body: JSON.stringify(body),
   });
 
-  return { request, records, notifications, storeCalls };
+  return { request, records, notifications, reminderSyncRequests, storeCalls };
 }
 
 function validInput(overrides: Record<string, unknown> = {}) {
@@ -253,6 +257,54 @@ test('administrator creation accepts valid HTTPS and omitted or null optional UR
 
   assert.equal(harness.storeCalls.create, optionalUrlCases.length);
   assert.equal(harness.records.size, optionalUrlCases.length);
+});
+
+test('administrator creation persists ordinary detail fields without exposing legacy criteria', async (context) => {
+  const harness = createHarness(context);
+  const input = validInput({
+    openingDate: '2026-10-01',
+    closingDate: '2026-12-15',
+    requirements: ['Submit a CV'],
+    educationRequirements: ['Agriculture degree'],
+    skillsRequirements: ['Communication', 'Research', 'Teamwork'],
+    fundingBenefits: 'Monthly stipend of R8,000',
+    applicationInstructions: 'Apply through the official portal.',
+    sourceName: 'Agricultural Research Institute',
+    sourceUrl: 'https://research.example.invalid/opportunity',
+    advertUrl: 'https://research.example.invalid/advert',
+  });
+
+  const response = await harness.request('POST', 'admin', adminId, '/', input);
+  assert.equal(response.status, 201);
+  const body = await response.json() as {
+    opportunity: Omit<Opportunity, 'eligibilityRequirements'>;
+  };
+  assert.equal(body.opportunity.openingDate, input.openingDate);
+  assert.equal(body.opportunity.closingDate, input.closingDate);
+  assert.deepEqual(body.opportunity.requirements, input.requirements);
+  assert.deepEqual(body.opportunity.educationRequirements, input.educationRequirements);
+  assert.deepEqual(body.opportunity.skillsRequirements, input.skillsRequirements);
+  assert.equal('eligibilityRequirements' in body.opportunity, false);
+  assert.equal(body.opportunity.fundingBenefits, input.fundingBenefits);
+  assert.equal(body.opportunity.applicationInstructions, input.applicationInstructions);
+  assert.equal(body.opportunity.sourceName, input.sourceName);
+  assert.equal(body.opportunity.sourceUrl, input.sourceUrl);
+  assert.equal(body.opportunity.advertUrl, input.advertUrl);
+});
+
+test('opportunity writes reject removed eligibility request fields', async (context) => {
+  const harness = createHarness(context);
+  const response = await harness.request(
+    'POST',
+    'admin',
+    adminId,
+    '/',
+    validInput({ eligibilityRequirements: ['South African resident'] }),
+  );
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'Opportunity details are invalid.' });
+  assert.equal(harness.storeCalls.create, 0);
 });
 
 test('blank required official application URL returns 400 before persistence', async (context) => {
@@ -409,7 +461,11 @@ test('partial updates preserve omitted requirement arrays', async (context) => {
   assert.equal(body.opportunity.category, 'Learnership');
   assert.deepEqual(body.opportunity.requirements, draft.requirements);
   assert.deepEqual(body.opportunity.educationRequirements, draft.educationRequirements);
-  assert.deepEqual(body.opportunity.eligibilityRequirements, draft.eligibilityRequirements);
+  assert.equal('eligibilityRequirements' in body.opportunity, false);
+  assert.deepEqual(
+    harness.records.get(opportunityId)?.eligibilityRequirements,
+    draft.eligibilityRequirements,
+  );
   assert.deepEqual(body.opportunity.skillsRequirements, draft.skillsRequirements);
 });
 
@@ -428,6 +484,7 @@ test('administrators retain publication and edit rights; notifications follow tr
   assert.equal(createPublished.status, 201);
   const createdBody = await createPublished.json() as { opportunity: Opportunity };
   assert.deepEqual(harness.notifications, [createdBody.opportunity.id]);
+  assert.equal(harness.reminderSyncRequests.length, 1);
 
   const publishDraft = await harness.request(
     'PATCH',
@@ -438,6 +495,7 @@ test('administrators retain publication and edit rights; notifications follow tr
   );
   assert.equal(publishDraft.status, 200);
   assert.deepEqual(harness.notifications, [createdBody.opportunity.id, opportunityId]);
+  assert.equal(harness.reminderSyncRequests.length, 2);
 
   const editPublished = await harness.request(
     'PATCH',
@@ -448,6 +506,7 @@ test('administrators retain publication and edit rights; notifications follow tr
   );
   assert.equal(editPublished.status, 200);
   assert.deepEqual(harness.notifications, [createdBody.opportunity.id, opportunityId]);
+  assert.equal(harness.reminderSyncRequests.length, 2);
 
   const republish = await harness.request(
     'PATCH',
@@ -458,6 +517,17 @@ test('administrators retain publication and edit rights; notifications follow tr
   );
   assert.equal(republish.status, 200);
   assert.deepEqual(harness.notifications, [createdBody.opportunity.id, opportunityId]);
+  assert.equal(harness.reminderSyncRequests.length, 2);
+
+  const changeClosingDate = await harness.request(
+    'PATCH',
+    'admin',
+    adminId,
+    '/c0a80101-0000-4000-8000-000000000202',
+    { closingDate: '2099-12-29' },
+  );
+  assert.equal(changeClosingDate.status, 200);
+  assert.equal(harness.reminderSyncRequests.length, 3);
 });
 
 test('administrators can manually create a draft, edit, publish, unpublish and archive it', async (context) => {

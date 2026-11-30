@@ -15,6 +15,11 @@ export type NeonVerificationConfiguration = NeonConnectionSelection & {
   apiKey: string;
 };
 
+export type NeonMigrationVerificationConfiguration = {
+  migrationUrl: string;
+  apiKey: string;
+};
+
 export type NeonEndpointMetadata = {
   id: string;
   project_id: string;
@@ -24,6 +29,8 @@ export type NeonEndpointMetadata = {
 export type PostgresDatabaseMetadata = {
   database: string;
   schema: string | null;
+  projectId: string | null;
+  branchId: string | null;
 };
 
 export type NeonIdentityFailureCategory =
@@ -126,6 +133,20 @@ export function selectNeonVerificationConfiguration(
   return { ...connections, apiKey };
 }
 
+export function selectRequiredNeonMigrationVerificationConfiguration(
+  environment: Record<string, string | undefined>,
+): NeonMigrationVerificationConfiguration {
+  const migrationUrl = environment.MIGRATION_DATABASE_URL?.trim();
+  if (!migrationUrl) {
+    throw new NeonIdentityVerificationError('missing_configuration', 'MIGRATION_DATABASE_URL');
+  }
+  const apiKey = environment.NEON_API_KEY?.trim();
+  if (!apiKey) {
+    throw new NeonIdentityVerificationError('missing_configuration', 'NEON_API_KEY');
+  }
+  return { migrationUrl, apiKey };
+}
+
 export function assertConfiguredNeonUrlTarget(
   connectionUrl: string,
   target: NeonIdentityTarget,
@@ -184,4 +205,85 @@ export function assertPostgresDatabaseIdentity(
   if (metadata.database !== target.database || metadata.schema !== 'public') {
     throw new NeonIdentityVerificationError('database_mismatch');
   }
+  if (metadata.projectId !== target.projectId) {
+    throw new NeonIdentityVerificationError('project_mismatch');
+  }
+  if (metadata.branchId !== target.branchId) {
+    throw new NeonIdentityVerificationError('branch_mismatch');
+  }
+}
+
+const neonApiTimeoutMilliseconds = 10_000;
+
+export async function getAuthoritativeEndpointMetadata(
+  endpointId: string,
+  apiKey: string,
+  projectId: string = expectedAgriOpportunityNeonTarget.projectId,
+  fetcher: typeof fetch = fetch,
+): Promise<NeonEndpointMetadata> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), neonApiTimeoutMilliseconds);
+  try {
+    const response = await fetcher(
+      `https://console.neon.tech/api/v2/projects/${encodeURIComponent(projectId)}/endpoints/${encodeURIComponent(endpointId)}`,
+      {
+        headers: { authorization: `Bearer ${apiKey}` },
+        signal: controller.signal,
+      },
+    );
+    if (!response.ok) {
+      throw new NeonIdentityVerificationError('neon_api_rejected');
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new NeonIdentityVerificationError('neon_api_response_invalid');
+    }
+    const result = (
+      typeof payload === 'object' &&
+      payload !== null &&
+      'endpoint' in payload
+    )
+      ? payload.endpoint
+      : payload;
+    if (
+      typeof result !== 'object' ||
+      result === null ||
+      !('id' in result) ||
+      !('project_id' in result) ||
+      !('branch_id' in result) ||
+      typeof result.id !== 'string' ||
+      typeof result.project_id !== 'string' ||
+      typeof result.branch_id !== 'string'
+    ) {
+      throw new NeonIdentityVerificationError('neon_api_response_invalid');
+    }
+    return {
+      id: result.id,
+      project_id: result.project_id,
+      branch_id: result.branch_id,
+    };
+  } catch (error) {
+    if (error instanceof NeonIdentityVerificationError) throw error;
+    throw new NeonIdentityVerificationError('neon_api_failure');
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function verifyConfiguredNeonEndpoint(
+  connectionUrl: string,
+  apiKey: string,
+  target: NeonIdentityTarget = expectedAgriOpportunityNeonTarget,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  const endpointId = assertConfiguredNeonUrlTarget(connectionUrl, target);
+  const endpoint = await getAuthoritativeEndpointMetadata(
+    endpointId,
+    apiKey,
+    target.projectId,
+    fetcher,
+  );
+  assertNeonEndpointIdentity(endpoint, endpointId, target);
 }

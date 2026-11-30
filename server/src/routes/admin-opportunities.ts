@@ -13,6 +13,7 @@ import {
 import { authenticate } from '../middleware/authenticate.js';
 import { requireRole } from '../middleware/require-role.js';
 import { opportunityStatus } from '../db/schema/opportunities.js';
+import { toPublicOpportunity } from '../services/opportunity-api-response.js';
 import { parseInteger } from './route-utils.js';
 
 type OpportunityStatus = typeof opportunityStatus.enumValues[number];
@@ -164,7 +165,12 @@ export function createAdminOpportunityRouter(
     }
 
     const result = await store.list(status, page, pageSize, search || undefined);
-    response.json({ ...result, page, pageSize });
+    response.json({
+      ...result,
+      items: result.items.map(toPublicOpportunity),
+      page,
+      pageSize,
+    });
   });
 
   router.delete('/:id', async (request, response) => {

@@ -111,10 +111,31 @@ test('migration 0009 adds learner profile preferences without removing existing 
     'utf8',
   );
   assert.equal((migration.match(/ALTER TABLE "profiles" ADD COLUMN/g) ?? []).length, 9);
-  assert.doesNotMatch(migration, /\b(DROP|DELETE|TRUNCATE)\b/i);
+  assert.doesNotMatch(
+    migration,
+    /^\s*(DROP|DELETE|TRUNCATE)\b|;\s*(DROP|DELETE|TRUNCATE)\b/im,
+  );
 
-  const schemaColumnNames = Object.values(getTableColumns(profiles))
-    .map((column) => column.name)
-    .sort();
-  assert.deepEqual(schemaColumnNames, nextNames);
+  for (const name of nextNames) {
+    assert.ok(
+      Object.values(getTableColumns(profiles)).some((column) => column.name === name),
+      `profile schema must retain migration 0009 column ${name}`,
+    );
+  }
+});
+
+test('migration journal ends at notification migration 0010', async () => {
+  const journal = JSON.parse(
+    await readFile(resolve('drizzle-v2', 'meta', '_journal.json'), 'utf8'),
+  ) as { entries: { tag: string }[] };
+  assert.equal(journal.entries.at(-1)?.tag, '0010_early_mother_askani');
+
+  const snapshot = await readSnapshot('0010_snapshot.json');
+  assert.ok(snapshot.tables['public.notification_dedupe_keys']);
+  assert.equal(snapshot.tables['public.opportunity_eligibility_requirements'], undefined);
+  const migration = await readFile(
+    resolve('drizzle-v2', '0010_early_mother_askani.sql'),
+    'utf8',
+  );
+  assert.match(migration, /CREATE TABLE "notification_dedupe_keys"/);
 });

@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 
 import { AgriColors } from '@/constants/agrio-design';
+import { CloudDecoration } from '@/components/cloud-decoration';
 import { useAuth } from '@/services/auth-context';
 
 function subscribeToHydration() {
@@ -68,7 +69,7 @@ export default function WelcomeScreen() {
 
   return (
     <View style={styles.screen}>
-      <StatusBar style="light" />
+      <StatusBar style="dark" />
       <View style={[styles.hero, { height: heroHeight }]}>
         <Image
           source={require('@/assets/images/welcome-farmer.webp')}
@@ -78,6 +79,8 @@ export default function WelcomeScreen() {
           accessibilityLabel="Farmer tending crops in a green field"
         />
         <View style={styles.heroShade} />
+        <CloudDecoration style={styles.heroCloudPrimary} />
+        <CloudDecoration style={styles.heroCloudSecondary} />
         <View style={styles.brand}>
           <View style={styles.brandMark}>
             <View style={styles.leaf} />
@@ -102,41 +105,61 @@ export default function WelcomeScreen() {
 
         <Text style={styles.accountPrompt}>Choose your account type</Text>
         <View style={styles.accountChoices}>
-          <View style={[
-            styles.accountCard,
-            accountType === 'user' && styles.accountCardSelected,
-          ]}>
-            <Text style={styles.accountTitle}>User</Text>
+          <View
+            style={[
+              styles.accountCard,
+              accountType === 'user' && styles.accountCardSelected,
+            ]}>
+            <View style={styles.accountHeading}>
+              <View style={[styles.accountIcon, styles.userIcon]}>
+                <Text style={styles.accountIconText}>🎓</Text>
+              </View>
+              <Text style={styles.accountTitle}>User</Text>
+            </View>
             <Pressable
               accessibilityRole="button"
               onPress={() => void openAuth('user', '/login')}
-              style={({ pressed }) => [styles.accountButton, pressed && styles.pressed]}>
+              style={({ pressed }) => [styles.accountButton, styles.userButton, pressed && styles.pressed]}>
               <Text style={styles.accountButtonText}>User Login</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
               onPress={() => void openAuth('user', '/register')}
-              style={({ pressed }) => [styles.accountButton, styles.accountButtonSecondary, pressed && styles.pressed]}>
-              <Text style={styles.accountButtonSecondaryText}>Register as User</Text>
+              style={({ pressed }) => [styles.accountButton, styles.accountButtonSecondary, styles.userButtonSecondary, pressed && styles.pressed]}>
+              <Text style={[styles.accountButtonSecondaryText, styles.userButtonText]}>Register as User</Text>
             </Pressable>
+            <View pointerEvents="none" style={styles.cardLeaves}>
+              <View style={[styles.cardLeaf, styles.cardLeafOlive]} />
+              <View style={[styles.cardLeaf, styles.cardLeafOrange]} />
+            </View>
           </View>
-          <View style={[
-            styles.accountCard,
-            accountType === 'admin' && styles.accountCardSelected,
-          ]}>
-            <Text style={styles.accountTitle}>Administrator</Text>
+          <View
+            style={[
+              styles.accountCard,
+              accountType === 'admin' && styles.accountCardSelected,
+            ]}>
+            <View style={styles.accountHeading}>
+              <View style={[styles.accountIcon, styles.adminIcon]}>
+                <Text style={styles.accountIconText}>🌱</Text>
+              </View>
+              <Text style={styles.accountTitle}>Administrator</Text>
+            </View>
             <Pressable
               accessibilityRole="button"
               onPress={() => void openAuth('admin', '/login')}
-              style={({ pressed }) => [styles.accountButton, pressed && styles.pressed]}>
+              style={({ pressed }) => [styles.accountButton, styles.adminButton, pressed && styles.pressed]}>
               <Text style={styles.accountButtonText}>Administrator Login</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
               onPress={() => void openAuth('admin', '/register')}
-              style={({ pressed }) => [styles.accountButton, styles.accountButtonSecondary, pressed && styles.pressed]}>
-              <Text style={styles.accountButtonSecondaryText}>Register as Administrator</Text>
+              style={({ pressed }) => [styles.accountButton, styles.accountButtonSecondary, styles.adminButtonSecondary, pressed && styles.pressed]}>
+              <Text style={[styles.accountButtonSecondaryText, styles.adminButtonText]}>Register as Administrator</Text>
             </Pressable>
+            <View pointerEvents="none" style={styles.cardLeaves}>
+              <View style={[styles.cardLeaf, styles.cardLeafOlive]} />
+              <View style={[styles.cardLeaf, styles.cardLeafOrange]} />
+            </View>
           </View>
         </View>
         {selectionError || error ? (
@@ -144,13 +167,6 @@ export default function WelcomeScreen() {
             {selectionError ?? error}
           </Text>
         ) : null}
-
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.replace('/(tabs)/home')}
-          style={({ pressed }) => [styles.demoLink, pressed && styles.pressed]}>
-          <Text style={styles.demoText}>Continue with demo</Text>
-        </Pressable>
 
         <Text style={styles.trustNote}>Trusted guidance for young agricultural talent.</Text>
       </ScrollView>
@@ -170,12 +186,12 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 480,
     alignSelf: 'center',
-    backgroundColor: AgriColors.paper,
+    backgroundColor: AgriColors.sand,
   },
   hero: {
     width: '100%',
     overflow: 'hidden',
-    backgroundColor: AgriColors.forest,
+    backgroundColor: AgriColors.darkBrown,
   },
   heroShade: {
     position: 'absolute',
@@ -183,50 +199,67 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
-    backgroundColor: 'rgba(7, 29, 22, 0.18)',
+    backgroundColor: 'rgba(228, 240, 242, 0.16)',
+  },
+  heroCloudPrimary: {
+    top: 78,
+    right: 12,
+    opacity: 0.38,
+  },
+  heroCloudSecondary: {
+    top: 22,
+    right: 105,
+    opacity: 0.3,
+    transform: [{ scale: 0.68 }],
   },
   brand: {
     position: 'absolute',
-    top: 46,
-    left: 18,
+    top: 42,
+    left: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 9,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: 24,
+    backgroundColor: 'rgba(252, 254, 254, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.86)',
   },
   brandMark: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    backgroundColor: AgriColors.leaf,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: AgriColors.harvest,
     alignItems: 'center',
     justifyContent: 'center',
   },
   leaf: {
-    width: 11,
-    height: 7,
-    borderTopLeftRadius: 8,
-    borderBottomRightRadius: 8,
-    backgroundColor: AgriColors.forest,
+    width: 14,
+    height: 9,
+    borderTopLeftRadius: 10,
+    borderBottomRightRadius: 10,
+    backgroundColor: AgriColors.darkBrown,
     transform: [{ rotate: '-35deg' }],
   },
   leafStem: {
     position: 'absolute',
-    width: 1,
-    height: 10,
-    backgroundColor: AgriColors.forest,
+    width: 2,
+    height: 13,
+    backgroundColor: AgriColors.darkBrown,
     transform: [{ rotate: '38deg' }],
   },
   brandName: {
-    color: AgriColors.paper,
-    fontSize: 13,
+    color: AgriColors.text,
+    fontSize: 14,
     fontWeight: '700',
-    letterSpacing: -0.2,
+    letterSpacing: 0.1,
   },
   photoCredit: {
     position: 'absolute',
     bottom: 8,
     right: 12,
-    color: AgriColors.paper,
+    color: AgriColors.sand,
     fontSize: 7,
     textShadowColor: 'rgba(0, 0, 0, 0.65)',
     textShadowRadius: 3,
@@ -236,108 +269,172 @@ const styles = StyleSheet.create({
   },
   content: {
     flexGrow: 1,
-    paddingHorizontal: 22,
-    paddingTop: 23,
-    paddingBottom: 22,
+    paddingHorizontal: 20,
+    paddingTop: 24,
+    paddingBottom: 0,
   },
   eyebrow: {
-    color: AgriColors.success,
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 1.65,
-    marginBottom: 10,
+    color: AgriColors.harvest,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 2.2,
+    marginBottom: 8,
   },
   title: {
     color: AgriColors.text,
-    fontSize: 24,
-    fontWeight: '700',
-    lineHeight: 27,
-    letterSpacing: -0.65,
-    maxWidth: 320,
+    fontSize: 27,
+    fontWeight: '800',
+    lineHeight: 31,
+    letterSpacing: -0.7,
+    maxWidth: 340,
   },
   description: {
     color: AgriColors.muted,
-    fontSize: 11,
-    lineHeight: 17,
-    marginTop: 9,
-    maxWidth: 330,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 8,
+    maxWidth: 350,
   },
   accountPrompt: {
     color: AgriColors.text,
-    fontSize: 10,
-    fontWeight: '700',
-    marginTop: 15,
-    marginBottom: 8,
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: 16,
+    marginBottom: 9,
   },
   accountChoices: {
     flexDirection: 'row',
-    gap: 9,
+    gap: 10,
   },
   accountCard: {
     flex: 1,
-    padding: 9,
+    position: 'relative',
+    overflow: 'hidden',
+    padding: 11,
     borderWidth: 1,
     borderColor: AgriColors.border,
-    borderRadius: 10,
-    backgroundColor: AgriColors.paper,
+    borderRadius: 16,
+    backgroundColor: AgriColors.sand,
+    shadowColor: AgriColors.darkBrown,
+    shadowOpacity: 0.12,
+    shadowRadius: 9,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 3,
   },
   accountCardSelected: {
-    borderColor: AgriColors.forest,
+    borderColor: AgriColors.burgundy,
   },
-  accountTitle: {
-    color: AgriColors.forest,
-    fontSize: 10,
-    fontWeight: '700',
-    minHeight: 24,
+  accountHeading: {
+    minHeight: 35,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginBottom: 8,
   },
-  accountButton: {
-    minHeight: 34,
-    paddingHorizontal: 5,
-    borderRadius: 7,
+  accountIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: AgriColors.forest,
+  },
+  userIcon: {
+    backgroundColor: AgriColors.sand,
+    borderWidth: 1,
+    borderColor: AgriColors.burgundy,
+  },
+  adminIcon: {
+    backgroundColor: AgriColors.sand,
+    borderWidth: 1,
+    borderColor: AgriColors.olive,
+  },
+  accountIconText: {
+    fontSize: 15,
+  },
+  accountTitle: {
+    flex: 1,
+    color: AgriColors.darkBrown,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  accountButton: {
+    minHeight: 38,
+    paddingHorizontal: 6,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  userButton: {
+    backgroundColor: AgriColors.burgundy,
+  },
+  adminButton: {
+    backgroundColor: AgriColors.darkBrown,
   },
   accountButtonText: {
-    color: AgriColors.paper,
-    fontSize: 8,
-    fontWeight: '700',
+    color: AgriColors.sand,
+    fontSize: 10,
+    fontWeight: '800',
     textAlign: 'center',
   },
   accountButtonSecondary: {
-    marginTop: 6,
+    marginTop: 7,
     borderWidth: 1,
-    borderColor: AgriColors.forest,
-    backgroundColor: AgriColors.paper,
+    backgroundColor: 'transparent',
   },
   accountButtonSecondaryText: {
-    color: AgriColors.forest,
-    fontSize: 8,
-    fontWeight: '700',
+    fontSize: 9,
+    fontWeight: '800',
     textAlign: 'center',
+  },
+  userButtonSecondary: {
+    borderColor: AgriColors.burgundy,
+  },
+  adminButtonSecondary: {
+    borderColor: AgriColors.darkBrown,
+  },
+  userButtonText: {
+    color: AgriColors.burgundy,
+  },
+  adminButtonText: {
+    color: AgriColors.darkBrown,
+  },
+  cardLeaves: {
+    position: 'absolute',
+    right: 10,
+    bottom: 3,
+    width: 23,
+    height: 14,
+    opacity: 0.75,
+  },
+  cardLeaf: {
+    position: 'absolute',
+    width: 12,
+    height: 7,
+    borderTopLeftRadius: 10,
+    borderBottomRightRadius: 10,
+  },
+  cardLeafOlive: {
+    left: 1,
+    top: 5,
+    backgroundColor: AgriColors.olive,
+    transform: [{ rotate: '-25deg' }],
+  },
+  cardLeafOrange: {
+    right: 0,
+    top: 1,
+    backgroundColor: AgriColors.harvest,
+    transform: [{ rotate: '22deg' }],
   },
   selectionError: {
     marginTop: 8,
-    color: '#B42318',
-    fontSize: 9,
-  },
-  demoLink: {
-    alignSelf: 'center',
-    minHeight: 36,
-    marginTop: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  demoText: {
-    color: AgriColors.muted,
-    fontSize: 9,
-    fontWeight: '600',
+    color: '#172024',
+    fontSize: 10,
   },
   trustNote: {
-    color: '#A4B0AA',
-    fontSize: 8,
+    color: AgriColors.muted,
+    fontSize: 9,
     textAlign: 'center',
-    marginTop: 9,
+    marginTop: 12,
   },
   pressed: {
     opacity: 0.82,

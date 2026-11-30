@@ -9,25 +9,26 @@ export type Opportunity = {
   organisation: string;
   category: string;
   location: string;
+  openingDate?: string | null;
   closingDate: string;
   description?: string;
   requirements?: string[];
   educationRequirements?: string[];
-  eligibilityRequirements?: string[];
   skillsRequirements?: string[];
+  fundingBenefits?: string | null;
+  applicationInstructions?: string | null;
   officialApplicationUrl?: string | null;
   advertUrl?: string | null;
   sourceName?: string | null;
   sourceUrl?: string | null;
   matchScore?: number;
   matchReasons?: string[];
-  isSample?: boolean;
 };
 
-export function MatchEligibilityDisclaimer() {
+export function MatchDisclaimer() {
   return (
     <Text style={styles.matchDisclaimer}>
-      A profile match is not an eligibility decision. Review the listing requirements before applying.
+      Profile matches are based on available details and do not guarantee an application outcome.
     </Text>
   );
 }
@@ -61,6 +62,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: AgriColors.border,
     backgroundColor: AgriColors.paper,
+    shadowColor: AgriColors.darkBrown,
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 2,
   },
   topRow: {
     flexDirection: 'row',
@@ -74,8 +80,14 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   closing: {
-    color: AgriColors.muted,
+    color: AgriColors.darkBrown,
     fontSize: 10,
+    fontWeight: '800',
+    paddingHorizontal: 7,
+    paddingVertical: 5,
+    borderRadius: 7,
+    overflow: 'hidden',
+    backgroundColor: AgriColors.harvest,
   },
   title: {
     marginTop: 10,

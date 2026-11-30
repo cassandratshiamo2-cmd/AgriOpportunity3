@@ -1,17 +1,24 @@
 import { NativeTabs } from 'expo-router/native-tabs';
-import { useColorScheme } from 'react-native';
 
-import { Colors } from '@/constants/theme';
+import { AgriColors } from '@/constants/agrio-design';
+import { formatUnreadNotificationCount } from '@/services/notification-count';
+import { useUnreadNotifications } from '@/services/unread-notifications';
 
 export default function AppTabs() {
-  const scheme = useColorScheme();
-  const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const { unreadCount } = useUnreadNotifications();
+  const badgeText = formatUnreadNotificationCount(unreadCount);
 
   return (
     <NativeTabs
-      backgroundColor={colors.background}
-      indicatorColor={colors.backgroundElement}
-      labelStyle={{ selected: { color: colors.text } }}>
+      backgroundColor={AgriColors.paper}
+      indicatorColor={AgriColors.sand}
+      iconColor={AgriColors.muted}
+      badgeBackgroundColor={AgriColors.danger}
+      badgeTextColor={AgriColors.paper}
+      labelStyle={{
+        default: { color: AgriColors.muted, fontWeight: '500' },
+        selected: { color: AgriColors.text, fontWeight: '700' },
+      }}>
       <NativeTabs.Trigger name="home">
         <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
@@ -38,6 +45,11 @@ export default function AppTabs() {
 
       <NativeTabs.Trigger name="alerts">
         <NativeTabs.Trigger.Label>Notifications</NativeTabs.Trigger.Label>
+        {badgeText ? (
+          <NativeTabs.Trigger.Badge selectedBackgroundColor={AgriColors.danger}>
+            {badgeText}
+          </NativeTabs.Trigger.Badge>
+        ) : null}
         <NativeTabs.Trigger.Icon
           sf={{ default: 'bell', selected: 'bell.fill' }}
           md={{ default: 'notifications_none', selected: 'notifications' }}

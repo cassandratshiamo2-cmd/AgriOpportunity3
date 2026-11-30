@@ -91,7 +91,6 @@ export default function ProfileSetupScreen() {
           profile.interests,
           profile.opportunityCategories,
           profile.preferredProvinces,
-          profile.location,
         );
         setInterests(selections.interests);
         setOpportunityCategories(selections.opportunityCategories);
@@ -173,7 +172,7 @@ export default function ProfileSetupScreen() {
       interests,
       opportunityCategories,
       preferredProvinces,
-      location: location.trim() || preferredProvinces[0] || '',
+      location: location.trim(),
       careerGoals,
       deadlineAlertsEnabled,
       matchNotificationsEnabled,
@@ -476,10 +475,10 @@ export default function ProfileSetupScreen() {
           </View>
 
           <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Additional location details</Text>
-            <Text style={styles.helper}>Optional area, town or region</Text>
+            <Text style={styles.label}>Personal location</Text>
+            <Text style={styles.helper}>Optional town or region where you live</Text>
             <TextInput
-              accessibilityLabel="Additional location details"
+              accessibilityLabel="Personal location"
               value={location}
               onChangeText={setLocation}
               placeholder="e.g. Polokwane"
@@ -709,7 +708,7 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 12,
-    backgroundColor: '#EAF3DF',
+    backgroundColor: '#EAF3F5',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 12,
@@ -862,10 +861,10 @@ const styles = StyleSheet.create({
   },
   checkboxSelected: {
     borderColor: AgriColors.success,
-    backgroundColor: '#EAF3DF',
+    backgroundColor: AgriColors.olive,
   },
   checkboxCheck: {
-    color: AgriColors.forest,
+    color: AgriColors.sand,
     fontSize: 12,
     lineHeight: 15,
     fontWeight: '800',
@@ -896,7 +895,7 @@ const styles = StyleSheet.create({
     minWidth: 54,
     paddingHorizontal: 12,
     borderRadius: 9,
-    backgroundColor: '#EAF3DF',
+    backgroundColor: '#EAF3F5',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -917,11 +916,11 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   chipSelected: {
-    borderColor: '#C4DFA8',
-    backgroundColor: '#EDF5E5',
+    borderColor: AgriColors.olive,
+    backgroundColor: AgriColors.olive,
   },
   checkmark: {
-    color: AgriColors.success,
+    color: AgriColors.sand,
     fontSize: 10,
     fontWeight: '700',
   },
@@ -930,12 +929,12 @@ const styles = StyleSheet.create({
     fontSize: 10,
   },
   chipTextSelected: {
-    color: AgriColors.forest,
+    color: AgriColors.sand,
     fontWeight: '600',
   },
   message: {
     marginTop: 2,
-    color: '#A33B32',
+    color: '#172024',
     fontSize: 12,
     lineHeight: 17,
   },

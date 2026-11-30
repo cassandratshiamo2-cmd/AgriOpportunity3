@@ -212,9 +212,9 @@ function DashboardAction({
       onPress={onPress}
       style={({ pressed }) => [styles.actionCard, pressed && styles.pressed]}>
       <View style={styles.actionCopy}>
-        <Text style={styles.eyebrow}>{eyebrow}</Text>
+        <Text style={styles.actionEyebrow}>{eyebrow}</Text>
         <Text style={styles.actionTitle}>{title}</Text>
-        <Text style={styles.bodyText}>{description}</Text>
+        <Text style={styles.actionDescription}>{description}</Text>
       </View>
       <Text style={styles.arrow}>›</Text>
     </Pressable>
@@ -242,14 +242,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 12,
-    backgroundColor: AgriColors.paper,
+    backgroundColor: AgriColors.canvas,
   },
   headerCopy: { flex: 1 },
-  eyebrow: { color: AgriColors.success, fontSize: 8, fontWeight: '800', letterSpacing: 0.8 },
+  eyebrow: { color: AgriColors.muted, fontSize: 9, fontWeight: '800', letterSpacing: 0.8 },
   title: { marginTop: 5, color: AgriColors.text, fontSize: 20, fontWeight: '800' },
-  bodyText: { marginTop: 5, color: AgriColors.muted, fontSize: 10, lineHeight: 15 },
-  logoutButton: { paddingHorizontal: 11, paddingVertical: 8, borderRadius: 9, backgroundColor: '#EEF2ED' },
-  logoutText: { color: AgriColors.forest, fontSize: 9, fontWeight: '800' },
+  bodyText: { marginTop: 5, color: AgriColors.muted, fontSize: 11, lineHeight: 16 },
+  logoutButton: { paddingHorizontal: 11, paddingVertical: 8, borderRadius: 9, backgroundColor: AgriColors.paper },
+  logoutText: { color: AgriColors.text, fontSize: 10, fontWeight: '800' },
   scroll: { flex: 1 },
   content: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 28 },
   sectionTitle: { marginBottom: 10, color: AgriColors.text, fontSize: 13, fontWeight: '800' },
@@ -276,11 +276,11 @@ const styles = StyleSheet.create({
     borderRadius: 13,
     backgroundColor: AgriColors.paper,
   },
-  errorText: { color: '#A0443D', fontSize: 10, textAlign: 'center' },
-  retryButton: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9, backgroundColor: '#EEF2ED' },
+  errorText: { color: '#172024', fontSize: 10, textAlign: 'center' },
+  retryButton: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9, backgroundColor: '#EAF3F5' },
   retryText: { color: AgriColors.forest, fontSize: 9, fontWeight: '800' },
   actionCard: {
-    minHeight: 82,
+    minHeight: 94,
     marginBottom: 9,
     padding: 14,
     flexDirection: 'row',
@@ -292,7 +292,19 @@ const styles = StyleSheet.create({
     backgroundColor: AgriColors.paper,
   },
   actionCopy: { flex: 1 },
-  actionTitle: { marginTop: 4, color: AgriColors.text, fontSize: 12, fontWeight: '800' },
+  actionEyebrow: {
+    color: AgriColors.burgundy,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  actionTitle: { marginTop: 4, color: AgriColors.text, fontSize: 14, fontWeight: '800' },
+  actionDescription: {
+    marginTop: 5,
+    color: AgriColors.darkBrown,
+    fontSize: 12,
+    lineHeight: 18,
+  },
   arrow: { color: AgriColors.success, fontSize: 24 },
   centered: { flex: 1, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 10, backgroundColor: AgriColors.canvas },
   primaryButton: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: AgriColors.forest },

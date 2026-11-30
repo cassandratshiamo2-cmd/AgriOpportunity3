@@ -3,6 +3,7 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 
 import { getDatabase } from '../db/client.js';
+import { toPublicOpportunity } from '../services/opportunity-api-response.js';
 import {
   opportunityDiscoveryCandidates,
   opportunityDiscoveryRuns,
@@ -11,7 +12,10 @@ import {
 } from '../db/schema/index.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { requireRole } from '../middleware/require-role.js';
-import { recordNewOpportunityNotifications } from '../services/notification-service.js';
+import {
+  recordNewOpportunityNotifications,
+  requestClosingReminderSync,
+} from '../services/notification-service.js';
 import {
   getHtmlDiscoverySource as getConfiguredHtmlSource,
   isAllowlistedAdvertUrl,
@@ -26,7 +30,6 @@ import {
   validateCandidateForApproval,
 } from '../services/discovery-validation.js';
 import { startManualDiscoveryRun } from '../services/opportunity-discovery-service.js';
-import { assessOpportunityCandidate } from '../services/demo-opportunity-assessment.js';
 import {
   assessDiscoveryPermission,
   isContentWithinDiscoveryPermission,
@@ -276,10 +279,6 @@ router.get('/candidates', async (request, response) => {
           },
         },
         linkedOpportunity,
-        assessment: assessOpportunityCandidate(
-          candidate,
-          candidate.status === 'duplicate' ? ['Existing candidate or opportunity match'] : [],
-        ),
       };
     }),
     page,
@@ -362,6 +361,7 @@ router.post('/candidates/:id/request-changes', async (request, response) => {
 type CandidateApprovalHandlerDependencies = {
   getDatabase?: typeof getDatabase;
   notifyPublished?: typeof recordNewOpportunityNotifications;
+  requestDeadlineReminderSync?: typeof requestClosingReminderSync;
 };
 
 export async function handleCandidateApproval(
@@ -371,6 +371,8 @@ export async function handleCandidateApproval(
 ): Promise<void> {
   const database = dependencies.getDatabase ?? getDatabase;
   const notifyPublished = dependencies.notifyPublished ?? recordNewOpportunityNotifications;
+  const requestDeadlineReminderSync =
+    dependencies.requestDeadlineReminderSync ?? requestClosingReminderSync;
 
   const userId = getAuthenticatedUserId(request, response);
   if (!userId) return;
@@ -564,10 +566,11 @@ export async function handleCandidateApproval(
     return;
   }
 
+  requestDeadlineReminderSync();
   await notifyPublished(result.opportunity);
   response.status(201).json({
     candidate: result.candidate,
-    opportunity: result.opportunity,
+    opportunity: toPublicOpportunity(result.opportunity),
   });
 }
 

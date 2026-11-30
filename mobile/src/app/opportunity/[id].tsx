@@ -1,5 +1,5 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -7,35 +7,44 @@ import type { Opportunity } from '@/components/opportunity-card';
 import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { apiRequest, authenticatedApiRequest } from '@/services/api';
-import { getReferenceOpportunity } from '@/data/reference-opportunities';
-import { getReferenceSavedIds, toggleReferenceSavedId } from '@/services/reference-saved-store';
-import { getOpportunityExternalLinks } from '@/services/opportunity-external-links';
+import { getCurrentOpportunityExternalLinks } from '@/services/opportunity-external-links';
 import { navigateBackOrFallback } from '@/services/navigation-history';
+import { getOpportunityDetailsPresentation } from '@/services/opportunity-content';
+import {
+  findTrackerEntryForOpportunity,
+  getApplicationTrackerRoute,
+  getOpportunityDetailsFailureStatus,
+  type ApplicationTrackerEntrySummary,
+  type OpportunityDetailsResult,
+} from '@/services/opportunity-details-state';
 
 type SavedResponse = { items: { opportunity: Opportunity }[] };
+type ApplicationsResponse = { items: ApplicationTrackerEntrySummary[] };
+type TrackerEntryState =
+  | { opportunityId: string; ownerId: string; status: 'loading' }
+  | { opportunityId: string; ownerId: string; status: 'existing'; applicationId: string }
+  | { opportunityId: string; ownerId: string; status: 'missing' }
+  | { opportunityId: string; ownerId: string; status: 'error'; error: string };
 
 export default function OpportunityDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { user } = useAuth();
   const [opportunity, setOpportunity] = useState<Opportunity | null>(null);
-  const [result, setResult] = useState<{
-    id: string;
-    status: 'loading' | 'ready' | 'error';
-    error?: string;
-  }>({ id, status: 'loading' });
+  const [result, setResult] = useState<OpportunityDetailsResult>({ id, status: 'loading' });
+  const [reloadKey, setReloadKey] = useState(0);
   const [applicationLinkError, setApplicationLinkError] = useState<string | null>(null);
-  const [trackerError, setTrackerError] = useState<string | null>(null);
+  const [trackerEntry, setTrackerEntry] = useState<TrackerEntryState | null>(null);
   const [isAddingToTracker, setIsAddingToTracker] = useState(false);
   const [savedFor, setSavedFor] = useState<{
     opportunityId: string;
-    ownerId: string;
+    ownerId: string | null;
     saved: boolean;
     error?: string;
   } | null>(null);
   const [isSavingOpportunity, setIsSavingOpportunity] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const savedOwnerId = user?.id ?? 'demo';
+  const savedOwnerId = user?.id ?? null;
   const isSaved = savedFor !== null &&
     savedFor.opportunityId === opportunity?.id &&
     savedFor.ownerId === savedOwnerId && savedFor.saved;
@@ -45,18 +54,27 @@ export default function OpportunityDetailsScreen() {
       savedFor.ownerId !== savedOwnerId
     ),
   );
+  const currentTrackerEntry = user && opportunity &&
+    trackerEntry?.opportunityId === opportunity.id &&
+    trackerEntry.ownerId === user.id
+    ? trackerEntry
+    : null;
+  const isCheckingTracker = Boolean(user && opportunity && (
+    !currentTrackerEntry || currentTrackerEntry.status === 'loading'
+  ));
+  const existingApplicationId = currentTrackerEntry?.status === 'existing'
+    ? currentTrackerEntry.applicationId
+    : null;
 
   useEffect(() => {
     let active = true;
     if (!opportunity) return () => { active = false; };
     const opportunityId = opportunity.id;
     const ownerId = savedOwnerId;
-    const loadSavedState = opportunity.isSample
-      ? getReferenceSavedIds(ownerId).then((ids) => ids.includes(opportunityId))
-      : user
-        ? authenticatedApiRequest<SavedResponse>('/saved-opportunities')
-          .then(({ items }) => items.some((item) => item.opportunity.id === opportunityId))
-        : Promise.resolve(false);
+    const loadSavedState = user
+      ? authenticatedApiRequest<SavedResponse>('/saved-opportunities')
+        .then(({ items }) => items.some((item) => item.opportunity.id === opportunityId))
+      : Promise.resolve(false);
 
     void loadSavedState
       .then((saved) => {
@@ -78,6 +96,45 @@ export default function OpportunityDetailsScreen() {
     };
   }, [opportunity, savedOwnerId, user]);
 
+  const checkTrackerEntry = useCallback(async (shouldUpdate: () => boolean = () => true) => {
+    const opportunityId = opportunity?.id;
+    const ownerId = user?.id;
+
+    if (!opportunityId || !ownerId) {
+      if (!ownerId && shouldUpdate()) setTrackerEntry(null);
+      return;
+    }
+
+    setTrackerEntry({ opportunityId, ownerId, status: 'loading' });
+    try {
+      const { items } = await authenticatedApiRequest<ApplicationsResponse>('/applications');
+      if (!shouldUpdate()) return;
+      const existing = findTrackerEntryForOpportunity(items, opportunityId);
+      setTrackerEntry(existing
+        ? {
+          opportunityId,
+          ownerId,
+          status: 'existing',
+          applicationId: existing.application.id,
+        }
+        : { opportunityId, ownerId, status: 'missing' });
+    } catch (error) {
+      if (!shouldUpdate()) return;
+      setTrackerEntry({
+        opportunityId,
+        ownerId,
+        status: 'error',
+        error: error instanceof Error ? error.message : 'Unable to check your tracker.',
+      });
+    }
+  }, [opportunity?.id, user?.id]);
+
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void checkTrackerEntry(() => active);
+    return () => { active = false; };
+  }, [checkTrackerEntry]));
+
   async function toggleSaved() {
     if (!opportunity || isSavingOpportunity || isCheckingSaved) return;
     if (!user) {
@@ -89,10 +146,7 @@ export default function OpportunityDetailsScreen() {
     setSaveError(null);
     try {
       let saved: boolean;
-      if (opportunity.isSample) {
-        const ids = await toggleReferenceSavedId(savedOwnerId, opportunity.id);
-        saved = ids.includes(opportunity.id);
-      } else if (isSaved) {
+      if (isSaved) {
         await authenticatedApiRequest(
           `/saved-opportunities/${encodeURIComponent(opportunity.id)}`,
           { method: 'DELETE' },
@@ -116,28 +170,45 @@ export default function OpportunityDetailsScreen() {
   }
 
   async function addToTracker() {
-    if (!opportunity || isAddingToTracker) return;
-    if (opportunity.isSample) {
-      setTrackerError('Sample/reference listings cannot be added to the live application tracker.');
-      return;
-    }
+    if (!opportunity || isAddingToTracker || isCheckingTracker) return;
     if (!user) {
       router.push('/login');
       return;
     }
+    if (existingApplicationId) {
+      router.push(getApplicationTrackerRoute(existingApplicationId));
+      return;
+    }
+    if (currentTrackerEntry?.status === 'error') {
+      void checkTrackerEntry();
+      return;
+    }
+    if (currentTrackerEntry?.status !== 'missing') return;
 
     setIsAddingToTracker(true);
-    setTrackerError(null);
     try {
-      await authenticatedApiRequest('/applications', {
+      const { application } = await authenticatedApiRequest<{
+        application: { id: string };
+      }>('/applications', {
         method: 'POST',
         body: JSON.stringify({ opportunityId: opportunity.id }),
       });
-      router.push('/applications');
+      setTrackerEntry({
+        opportunityId: opportunity.id,
+        ownerId: user.id,
+        status: 'existing',
+        applicationId: application.id,
+      });
+      router.push(getApplicationTrackerRoute(application.id));
     } catch (error) {
-      setTrackerError(
-        error instanceof Error ? error.message : 'Unable to add this opportunity to your tracker.',
-      );
+      setTrackerEntry({
+        opportunityId: opportunity.id,
+        ownerId: user.id,
+        status: 'error',
+        error: error instanceof Error
+          ? error.message
+          : 'Unable to add this opportunity to your tracker.',
+      });
     } finally {
       setIsAddingToTracker(false);
     }
@@ -152,21 +223,23 @@ export default function OpportunityDetailsScreen() {
     }
   }
 
-  const externalLinks = opportunity
-    ? getOpportunityExternalLinks(opportunity)
-    : [];
+  const externalLinks = getCurrentOpportunityExternalLinks(
+    result.status,
+    result.id,
+    id,
+    opportunity,
+  );
+  const detailPresentation = opportunity
+    ? getOpportunityDetailsPresentation(opportunity)
+    : null;
 
   useEffect(() => {
     let active = true;
     void Promise.resolve()
       .then(() => {
         if (!id) throw new Error('Opportunity ID is missing.');
-        const referenceOpportunity = getReferenceOpportunity(id);
-        if (referenceOpportunity) {
-          setOpportunity(referenceOpportunity);
-          setResult({ id, status: 'ready' });
-          return null;
-        }
+        setOpportunity(null);
+        setResult({ id, status: 'loading' });
         return apiRequest<{ opportunity: Opportunity }>(
           `/opportunities/${encodeURIComponent(id)}`,
         );
@@ -181,20 +254,15 @@ export default function OpportunityDetailsScreen() {
       })
       .catch((requestError: unknown) => {
         if (active) {
-          setResult({
-            id,
-            status: 'error',
-            error: requestError instanceof Error
-              ? requestError.message
-              : 'Unable to load this opportunity.',
-          });
+          setOpportunity(null);
+          setResult({ id, status: getOpportunityDetailsFailureStatus(requestError) });
         }
       })
 
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, reloadKey]);
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -217,40 +285,85 @@ export default function OpportunityDetailsScreen() {
         {result.id !== id || result.status === 'loading' ? (
           <Text style={styles.message}>Loading opportunity…</Text>
         ) : null}
+        {result.id === id && result.status === 'unavailable' ? (
+          <View accessibilityLiveRegion="polite">
+            <Text style={styles.title}>Opportunity unavailable</Text>
+            <Text style={styles.message}>
+              This opportunity is no longer available. It may have been archived or withdrawn.
+            </Text>
+            <Text style={styles.message}>
+              You can continue exploring other available opportunities.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.replace('/(tabs)/explore')}
+              style={({ pressed }) => [styles.applyButton, pressed && styles.pressed]}>
+              <Text style={styles.applyText}>Explore opportunities</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.replace('/(tabs)/alerts')}
+              style={({ pressed }) => [
+                styles.applyButton,
+                styles.secondaryLinkButton,
+                styles.navigationAction,
+                pressed && styles.pressed,
+              ]}>
+              <Text style={[styles.applyText, styles.secondaryLinkText]}>
+                Return to notifications
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
         {result.id === id && result.status === 'error' ? (
-          <Text accessibilityLiveRegion="polite" style={styles.message}>
-            {result.error}
-          </Text>
+          <View accessibilityLiveRegion="polite">
+            <Text style={styles.message}>
+              We couldn’t load this opportunity right now.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setReloadKey((current) => current + 1)}
+              style={({ pressed }) => [styles.applyButton, pressed && styles.pressed]}>
+              <Text style={styles.applyText}>Try again</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.replace('/(tabs)/explore')}
+              style={({ pressed }) => [
+                styles.applyButton,
+                styles.secondaryLinkButton,
+                styles.navigationAction,
+                pressed && styles.pressed,
+              ]}>
+              <Text style={[styles.applyText, styles.secondaryLinkText]}>
+                Explore opportunities
+              </Text>
+            </Pressable>
+          </View>
         ) : null}
         {result.id === id && result.status === 'ready' && opportunity ? (
           <>
-            {opportunity.isSample ? (
-              <Text style={styles.sampleNotice}>
-                SAMPLE / REFERENCE LISTING — availability, organisation details and closing date
-                have not been verified. This is not a live vacancy.
-              </Text>
-            ) : null}
             <Text style={styles.category}>{opportunity.category}</Text>
             <Text style={styles.title}>{opportunity.title}</Text>
             <Text style={styles.organisation}>{opportunity.organisation}</Text>
             <Text style={styles.meta}>{opportunity.location}</Text>
-            <Text style={styles.meta}>Closing date: {opportunity.closingDate}</Text>
-
-            <DetailSection title="About this opportunity">
-              <Text style={styles.body}>{opportunity.description}</Text>
-            </DetailSection>
-            <DetailSection title="Eligibility">
-              <DetailList items={opportunity.eligibilityRequirements ?? []} />
-            </DetailSection>
-            <DetailSection title="Education requirements">
-              <DetailList items={opportunity.educationRequirements ?? []} />
-            </DetailSection>
-            <DetailSection title="Requirements">
-              <DetailList items={opportunity.requirements ?? []} />
-            </DetailSection>
-            <DetailSection title="Skills">
-              <DetailList items={opportunity.skillsRequirements ?? []} />
-            </DetailSection>
+            {detailPresentation?.openingDate ? (
+              <Text style={styles.meta}>
+                Opening date: {detailPresentation.openingDate}
+              </Text>
+            ) : null}
+            {detailPresentation?.closingDate ? (
+              <Text style={styles.meta}>
+                Closing date: {detailPresentation.closingDate}
+              </Text>
+            ) : null}
+            {detailPresentation?.sections.map((section) => (
+              <DetailSection key={section.title} title={section.title}>
+                {section.kind === 'list'
+                  ? <DetailList items={section.items} />
+                  : <Text style={styles.body}>{section.text}</Text>}
+              </DetailSection>
+            ))}
 
             <Pressable
               accessibilityRole="button"
@@ -286,21 +399,31 @@ export default function OpportunityDetailsScreen() {
 
             <Pressable
               accessibilityRole="button"
-              disabled={isAddingToTracker || opportunity.isSample}
+              accessibilityState={{
+                disabled: isAddingToTracker || isCheckingTracker,
+                busy: isAddingToTracker || isCheckingTracker,
+              }}
+              disabled={isAddingToTracker || isCheckingTracker}
               onPress={() => void addToTracker()}
               style={({ pressed }) => [
                 styles.trackerButton,
-                (pressed || isAddingToTracker || opportunity.isSample) && styles.pressed,
+                (pressed || isAddingToTracker || isCheckingTracker) && styles.pressed,
               ]}>
               <Text style={styles.trackerText}>
-                {opportunity.isSample
-                  ? 'Sample listings cannot be tracked'
-                  : isAddingToTracker ? 'Adding to tracker…' : 'Add to application tracker'}
+                {isCheckingTracker
+                  ? 'Checking application tracker…'
+                  : isAddingToTracker
+                    ? 'Adding to tracker…'
+                    : existingApplicationId
+                      ? 'View application tracker'
+                      : currentTrackerEntry?.status === 'error'
+                        ? 'Retry tracker check'
+                        : 'Add to application tracker'}
               </Text>
             </Pressable>
-            {trackerError ? (
+            {currentTrackerEntry?.status === 'error' ? (
               <Text accessibilityLiveRegion="polite" style={styles.message}>
-                {trackerError}
+                {currentTrackerEntry.error}
               </Text>
             ) : null}
 
@@ -323,13 +446,6 @@ export default function OpportunityDetailsScreen() {
                 </Text>
               </Pressable>
             ))}
-            {externalLinks.length === 0 ? (
-              <Text style={styles.muted}>
-                {opportunity.isSample
-                  ? 'No verified application link is available for this sample listing.'
-                  : 'No application link was provided.'}
-              </Text>
-            ) : null}
             {applicationLinkError ? (
               <Text accessibilityLiveRegion="polite" style={styles.message}>
                 {applicationLinkError}
@@ -355,7 +471,7 @@ function DetailSection({ title, children }: { title: string; children: React.Rea
 }
 
 function DetailList({ items }: { items: string[] }) {
-  return items.length > 0 ? (
+  return (
     <View style={styles.list}>
       {items.map((item, index) => (
         <Text key={`${index}-${item}`} style={styles.body}>
@@ -363,8 +479,6 @@ function DetailList({ items }: { items: string[] }) {
         </Text>
       ))}
     </View>
-  ) : (
-    <Text style={styles.muted}>Not provided by the listing organisation.</Text>
   );
 }
 
@@ -379,7 +493,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    backgroundColor: AgriColors.paper,
+    backgroundColor: AgriColors.canvas,
     borderBottomWidth: 1,
     borderBottomColor: AgriColors.border,
   },
@@ -453,16 +567,6 @@ const styles = StyleSheet.create({
     color: AgriColors.muted,
     fontSize: 13,
   },
-  sampleNotice: {
-    marginBottom: 14,
-    padding: 12,
-    borderRadius: 10,
-    backgroundColor: '#FFF4E8',
-    color: '#76512B',
-    fontSize: 11,
-    lineHeight: 17,
-    fontWeight: '600',
-  },
   list: {
     gap: 8,
   },
@@ -474,6 +578,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: 10,
     backgroundColor: AgriColors.forest,
+  },
+  navigationAction: {
+    marginTop: 12,
   },
   applyText: {
     color: AgriColors.paper,

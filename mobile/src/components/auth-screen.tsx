@@ -420,15 +420,15 @@ export function AuthScreen({ mode }: AuthScreenProps) {
             </>
           )}
 
-          <Link href={isRegister ? '/login' : '/register'} asChild>
-            <Pressable style={styles.switchLink}>
-              <Text style={styles.switchText}>
-                {isRegister
-                  ? `Already have an account? Login as ${accountType === 'admin' ? 'Administrator' : 'User'}`
-                  : `Register as ${accountType === 'admin' ? 'Administrator' : 'User'}`}
-              </Text>
-            </Pressable>
-          </Link>
+          {isRegister ? (
+            <Link href="/login" asChild>
+              <Pressable style={styles.switchLink}>
+                <Text style={styles.switchText}>
+                  Already have an account? Login as {accountType === 'admin' ? 'Administrator' : 'User'}
+                </Text>
+              </Pressable>
+            </Link>
+          ) : null}
 
           <View style={styles.privacyNote}>
             <Text style={styles.privacyCheck}>✓</Text>
@@ -538,7 +538,7 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     marginBottom: 12,
     borderRadius: 8,
-    backgroundColor: '#E8F0E9',
+    backgroundColor: '#EAF3F5',
   },
   accountTypeText: {
     color: AgriColors.forest,
@@ -596,7 +596,7 @@ const styles = StyleSheet.create({
     marginBottom: 13,
   },
   label: {
-    color: '#33443E',
+    color: '#172024',
     fontSize: 9,
     fontWeight: '600',
     marginBottom: 5,
@@ -676,7 +676,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   message: {
-    color: '#A0443D',
+    color: '#172024',
     fontSize: 10,
     lineHeight: 15,
     marginTop: 9,
@@ -696,7 +696,7 @@ const styles = StyleSheet.create({
     minHeight: 36,
     paddingHorizontal: 10,
     borderRadius: 8,
-    backgroundColor: '#EDF5DF',
+    backgroundColor: '#EAF3F5',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -708,7 +708,7 @@ const styles = StyleSheet.create({
   },
   privacyText: {
     flex: 1,
-    color: '#637265',
+    color: '#52646A',
     fontSize: 8,
   },
   pressed: {

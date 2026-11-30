@@ -66,7 +66,7 @@ function dateHasPassed(value: string, now: Date): boolean {
   return value <= now.toISOString().slice(0, 10);
 }
 
-function eligibilityIsUncertain(candidate: Candidate): boolean {
+function requirementsAreUncertain(candidate: Candidate): boolean {
   const requirements = [
     ...candidate.requirements,
     ...candidate.educationRequirements,
@@ -225,9 +225,9 @@ export function decideAutomaticPublication(
     'hold',
   );
   add(
-    'ELIGIBILITY_CLEAR',
-    !eligibilityIsUncertain(candidate),
-    'Eligibility or qualification requirements must be present and sufficiently clear.',
+    'REQUIREMENTS_CLEAR',
+    !requirementsAreUncertain(candidate),
+    'Qualification or application requirements must be present and sufficiently clear.',
     'hold',
   );
   const validClosingDate = Boolean(

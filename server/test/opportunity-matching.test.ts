@@ -60,7 +60,10 @@ function assertNoEligibilityClaim(reasons: string[]): void {
 }
 
 test('matching scores use weighted profile signals and explain matched details', () => {
-  const result = buildOpportunityMatch(opportunity, baseProfile);
+  const result = buildOpportunityMatch(opportunity, {
+    ...baseProfile,
+    preferredProvinces: ['Gauteng'],
+  });
 
   assert.equal(result.matchScore, 65);
   assert.equal(result.matchReasons.length, 5);
@@ -107,13 +110,14 @@ test('Agriculture/Agricultural explanation is natural and deduplicated without c
     reason.includes('field of study'),
   );
 
-  assert.equal(result.matchScore, 25);
+  assert.equal(result.matchScore, 15);
   assert.equal(
     fieldOfStudyReason,
     'Your field of study (Agriculture) matches the agricultural focus of this opportunity.',
   );
   assert.ok(fieldOfStudyReason);
   assert.doesNotMatch(fieldOfStudyReason, /agricultural\s+agricultural/i);
+  assert.ok(!result.matchReasons.some((reason) => reason.includes('preferred location')));
 });
 
 test('unmatched profile details lower the score rather than increasing it', () => {
@@ -124,10 +128,9 @@ test('unmatched profile details lower the score rather than increasing it', () =
     skills: ['Underwater surveying'],
   });
 
-  assert.equal(result.matchScore, 20);
+  assert.equal(result.matchScore, 10);
   assert.deepEqual(result.matchReasons, [
     `Profile match: profile education level "Bachelor's degree" matches listing requirements "Bachelor's degree".`,
-    'Profile match: profile preferred location "Gauteng" matches listing location "Gauteng".',
   ]);
 });
 
@@ -164,7 +167,7 @@ test('separate profiles receive independent match results for the same opportuni
     location: 'Western Cape',
   });
 
-  assert.equal(agriculturalProfile.matchScore, 65);
+  assert.equal(agriculturalProfile.matchScore, 55);
   assert.equal(unrelatedProfile.matchScore, 0);
   assert.notDeepEqual(agriculturalProfile.matchReasons, unrelatedProfile.matchReasons);
 });
@@ -314,10 +317,15 @@ test('nationwide South African opportunity matches a provincial preference', () 
   assertNoEligibilityClaim(result.matchReasons);
 });
 
-test('Nationwide whole-field location matches, but a city-specific South Africa location does not', () => {
-  assert.equal(scoreOnlyLocation('Gauteng', 'Nationwide').matchScore, 10);
+test('matching uses preferred provinces and ignores the personal location', () => {
+  assert.equal(scoreOnlyLocation('Gauteng', 'Nationwide').matchScore, 0);
   assert.equal(scoreOnlyLocation('Gauteng', 'Pretoria, South Africa').matchScore, 0);
   assert.equal(scoreOnlyLocation('', 'Pretoria, South Africa', ['Gauteng']).matchScore, 0);
+  const result = scoreOnlyLocation('Limpopo', 'Gauteng', ['Gauteng']);
+  assert.equal(result.matchScore, 10);
+  assert.ok(result.matchReasons.some((reason) =>
+    reason.includes('preferred location "Gauteng"'),
+  ));
 });
 
 function scoreOnlyCategory(

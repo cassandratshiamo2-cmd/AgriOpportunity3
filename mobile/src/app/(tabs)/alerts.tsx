@@ -13,23 +13,44 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AgriColors } from '@/constants/agrio-design';
 import { useAuth } from '@/services/auth-context';
 import { authenticatedApiRequest } from '@/services/api';
+import { useUnreadNotifications } from '@/services/unread-notifications';
+import {
+  filterNotificationsByReadStatus,
+  getNotificationOpportunityRoute,
+  getNotificationUnavailableReason,
+  getSouthAfricanDateKey,
+  markNotificationsRead,
+  removeNotificationById,
+  type NotificationReadFilter,
+} from '@/services/notification-presentation';
 
 type NotificationType = 'closing_soon' | 'new_match' | 'opportunity_update';
+type OpportunityStatus = 'draft' | 'published' | 'closed';
 type NotificationItem = {
   id: string;
   opportunityId: string | null;
+  opportunityStatus?: OpportunityStatus | null;
+  opportunityClosingDate?: string | null;
   type: NotificationType;
   title: string;
   body: string;
   readAt: string | null;
   createdAt: string;
 };
-type NotificationsResponse = { items: NotificationItem[]; delivery: 'in-app' };
+type NotificationsResponse = {
+  items: NotificationItem[];
+  delivery: 'in-app';
+  hasMore: boolean;
+  nextOffset: number | null;
+  unreadCount: number;
+};
 type NotificationsRequest = {
   ownerId: string;
   status: 'ready' | 'error';
   items: NotificationItem[];
   error?: string;
+  hasMore?: boolean;
+  nextOffset?: number | null;
 };
 const EMPTY_NOTIFICATIONS: NotificationItem[] = [];
 const requestTimeoutMs = 12000;
@@ -62,26 +83,25 @@ function isUnauthorized(error: unknown): boolean {
 function relativeDate(value: string): string {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return '';
-  const today = new Date();
-  const sameDay = date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate();
-  if (sameDay) {
+  const dateKey = getSouthAfricanDateKey(date);
+  const todayKey = getSouthAfricanDateKey(new Date());
+  if (dateKey === todayKey) {
     return date.toLocaleTimeString('en-ZA', {
       hour: '2-digit',
       minute: '2-digit',
+      timeZone: 'Africa/Johannesburg',
     });
   }
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-  if (
-    date.getFullYear() === yesterday.getFullYear() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getDate() === yesterday.getDate()
-  ) {
+  const yesterday = new Date(`${todayKey}T00:00:00.000Z`);
+  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+  if (dateKey === yesterday.toISOString().slice(0, 10)) {
     return 'Yesterday';
   }
-  return date.toLocaleDateString('en-ZA', { day: 'numeric', month: 'short' });
+  return date.toLocaleDateString('en-ZA', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'Africa/Johannesburg',
+  });
 }
 
 function notificationLabel(type: NotificationType): string {
@@ -97,11 +117,8 @@ function notificationLabel(type: NotificationType): string {
 
 function notificationDay(value: string): 'today' | 'earlier' {
   const date = new Date(value);
-  const today = new Date();
   return Number.isFinite(date.getTime()) &&
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate()
+    getSouthAfricanDateKey(date) === getSouthAfricanDateKey(new Date())
     ? 'today'
     : 'earlier';
 }
@@ -109,10 +126,17 @@ function notificationDay(value: string): 'today' | 'earlier' {
 export default function AlertsScreen() {
   const router = useRouter();
   const { user, isLoading: isAuthLoading } = useAuth();
+  const { unreadCount, setUnreadCount } = useUnreadNotifications();
   const [request, setRequest] = useState<NotificationsRequest | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [isMarkingAllRead, setIsMarkingAllRead] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
+  const [readFilter, setReadFilter] = useState<NotificationReadFilter>('all');
+  const [deleteConfirmationId, setDeleteConfirmationId] = useState<string | null>(null);
+  const [deletingNotificationId, setDeletingNotificationId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
   const isLoading = isAuthLoading || user !== null &&
     (request?.ownerId !== user.id || request?.status !== 'ready');
@@ -120,14 +144,17 @@ export default function AlertsScreen() {
   const items = user !== null && request?.ownerId === user.id && request?.status === 'ready'
     ? request.items
     : EMPTY_NOTIFICATIONS;
-  const unreadCount = items.filter((item) => !item.readAt).length;
+  const visibleItems = useMemo(
+    () => filterNotificationsByReadStatus(items, readFilter),
+    [items, readFilter],
+  );
   const todayItems = useMemo(
-    () => items.filter((item) => notificationDay(item.createdAt) === 'today'),
-    [items],
+    () => visibleItems.filter((item) => notificationDay(item.createdAt) === 'today'),
+    [visibleItems],
   );
   const earlierItems = useMemo(
-    () => items.filter((item) => notificationDay(item.createdAt) !== 'today'),
-    [items],
+    () => visibleItems.filter((item) => notificationDay(item.createdAt) !== 'today'),
+    [visibleItems],
   );
 
   useEffect(() => {
@@ -145,9 +172,16 @@ export default function AlertsScreen() {
     void withRequestTimeout(
       authenticatedApiRequest<NotificationsResponse>('/notifications?limit=100'),
     )
-      .then(({ items: notifications }) => {
+      .then(({ items: notifications, hasMore, nextOffset, unreadCount: nextUnreadCount }) => {
         if (active) {
-          setRequest({ ownerId: user.id, status: 'ready', items: notifications });
+          setUnreadCount(nextUnreadCount);
+          setRequest({
+            ownerId: user.id,
+            status: 'ready',
+            items: notifications,
+            hasMore,
+            nextOffset,
+          });
         }
       })
       .catch((error: unknown) => {
@@ -166,7 +200,7 @@ export default function AlertsScreen() {
     return () => {
       active = false;
     };
-  }, [reloadKey, user]);
+  }, [reloadKey, setUnreadCount, user]);
 
   async function markAllRead() {
     if (!user || unreadCount === 0 || isMarkingAllRead) return;
@@ -177,10 +211,11 @@ export default function AlertsScreen() {
         authenticatedApiRequest('/notifications/read-all', { method: 'PATCH' }),
       );
       const readAt = new Date().toISOString();
+      setUnreadCount(0);
       setRequest((current) => current && current.ownerId === user.id && current.status === 'ready'
         ? {
           ...current,
-          items: current.items.map((item) => item.readAt ? item : { ...item, readAt }),
+          items: markNotificationsRead(current.items, readAt),
         }
         : current);
     } catch (error) {
@@ -205,18 +240,147 @@ export default function AlertsScreen() {
           ? {
             ...current,
             items: current.items.map((currentItem) =>
-              currentItem.id === item.id ? notification : currentItem),
+              currentItem.id === item.id
+                ? {
+                  ...currentItem,
+                  ...notification,
+                  opportunityStatus: currentItem.opportunityStatus,
+                  opportunityClosingDate: currentItem.opportunityClosingDate,
+                }
+                : currentItem),
           }
           : current);
+        if (!item.readAt) {
+          setUnreadCount((current) => Math.max(0, current - 1));
+        }
       } catch (error) {
         setReadError(error instanceof Error ? error.message : 'Unable to mark this alert as read.');
       }
     }
-    if (item.opportunityId) {
-      router.push({
-        pathname: '/opportunity/[id]',
-        params: { id: item.opportunityId },
+    const route = getNotificationOpportunityRoute(item);
+    if (route) router.push(route);
+  }
+
+  async function loadMoreNotifications() {
+    if (
+      !user ||
+      request?.ownerId !== user.id ||
+      request.status !== 'ready' ||
+      !request.hasMore ||
+      request.nextOffset === null ||
+      request.nextOffset === undefined ||
+      isLoadingMore ||
+      deletingNotificationId !== null
+    ) {
+      return;
+    }
+
+    setIsLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const { items: olderItems, hasMore, nextOffset } = await withRequestTimeout(
+        authenticatedApiRequest<NotificationsResponse>(
+          `/notifications?limit=100&offset=${request.nextOffset}`,
+        ),
+      );
+      setRequest((current) => {
+        if (
+          !current ||
+          current.ownerId !== user.id ||
+          current.status !== 'ready'
+        ) {
+          return current;
+        }
+        const existingIds = new Set(current.items.map((item) => item.id));
+        return {
+          ...current,
+          items: [
+            ...current.items,
+            ...olderItems.filter((item) => !existingIds.has(item.id)),
+          ],
+          hasMore,
+          nextOffset,
+        };
       });
+    } catch (error) {
+      setLoadMoreError(
+        error instanceof Error ? error.message : 'Unable to load older notifications.',
+      );
+    } finally {
+      setIsLoadingMore(false);
+    }
+  }
+
+  function requestNotificationDeletion(itemId: string) {
+    setDeleteError(null);
+    setDeleteConfirmationId(itemId);
+  }
+
+  function cancelNotificationDeletion() {
+    setDeleteError(null);
+    setDeleteConfirmationId(null);
+  }
+
+  async function deleteNotification(item: NotificationItem) {
+    if (!user || deletingNotificationId || isLoadingMore) return;
+    setDeletingNotificationId(item.id);
+    setDeleteError(null);
+    setDeleteConfirmationId(null);
+    setRequest((current) => current && current.ownerId === user.id &&
+      current.status === 'ready'
+      ? {
+        ...current,
+        items: removeNotificationById(current.items, item.id),
+        nextOffset: typeof current.nextOffset === 'number'
+          ? Math.max(0, current.nextOffset - 1)
+          : current.nextOffset,
+      }
+      : current);
+
+    try {
+      await withRequestTimeout(
+        authenticatedApiRequest<void>(
+          `/notifications/${encodeURIComponent(item.id)}`,
+          { method: 'DELETE' },
+        ),
+      );
+      if (!item.readAt) {
+        setUnreadCount((current) => Math.max(0, current - 1));
+      }
+      setRequest((current) => current && current.ownerId === user.id &&
+        current.status === 'ready'
+        ? {
+          ...current,
+          items: removeNotificationById(current.items, item.id),
+        }
+        : current);
+    } catch (error) {
+      setRequest((current) => {
+        if (
+          !current ||
+          current.ownerId !== user.id ||
+          current.status !== 'ready' ||
+          current.items.some((currentItem) => currentItem.id === item.id)
+        ) {
+          return current;
+        }
+        return {
+          ...current,
+          items: [...current.items, item].sort(
+            (first, second) =>
+              new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime(),
+          ),
+          nextOffset: typeof current.nextOffset === 'number'
+            ? current.nextOffset + 1
+            : current.nextOffset,
+        };
+      });
+      setDeleteError(
+        error instanceof Error ? error.message : 'Unable to delete this notification.',
+      );
+      setDeleteConfirmationId(item.id);
+    } finally {
+      setDeletingNotificationId(null);
     }
   }
 
@@ -239,9 +403,13 @@ export default function AlertsScreen() {
               accessibilityState={{ disabled: unreadCount === 0 || isMarkingAllRead }}
               disabled={unreadCount === 0 || isMarkingAllRead}
               onPress={() => void markAllRead()}
-              style={({ pressed }) => [styles.markAllButton, pressed && styles.pressed]}>
+              style={({ pressed }) => [
+                styles.markAllButton,
+                unreadCount === 0 && styles.markAllButtonDisabled,
+                pressed && styles.pressed,
+              ]}>
               {isMarkingAllRead
-                ? <ActivityIndicator size="small" color={AgriColors.success} />
+                ? <ActivityIndicator size="small" color={AgriColors.burgundy} />
                 : <Text style={[
                   styles.markAllText,
                   unreadCount === 0 && styles.markAllTextDisabled,
@@ -249,6 +417,34 @@ export default function AlertsScreen() {
             </Pressable>
           ) : null}
         </View>
+
+        {user ? (
+          <View style={styles.filterRow}>
+            {([
+              ['all', 'All'],
+              ['unread', 'Unread'],
+              ['read', 'Read'],
+            ] as const).map(([filter, label]) => (
+              <Pressable
+                key={filter}
+                accessibilityRole="button"
+                accessibilityState={{ selected: readFilter === filter }}
+                onPress={() => setReadFilter(filter)}
+                style={({ pressed }) => [
+                  styles.filterButton,
+                  readFilter === filter && styles.filterButtonSelected,
+                  pressed && styles.pressed,
+                ]}>
+                <Text style={[
+                  styles.filterButtonText,
+                  readFilter === filter && styles.filterButtonTextSelected,
+                ]}>
+                  {label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
 
         {isLoading ? (
           <View style={styles.centeredState}>
@@ -290,13 +486,27 @@ export default function AlertsScreen() {
             {readError ? (
               <Text accessibilityLiveRegion="polite" style={styles.readError}>{readError}</Text>
             ) : null}
-            {items.length === 0 ? (
+            <Text style={styles.historyHint}>
+              Reading or marking read keeps notifications. Delete removes only one alert and
+              won’t affect saved opportunities or application progress.
+            </Text>
+            {visibleItems.length === 0 ? (
               <View style={styles.emptyState}>
                 <View style={styles.statusIcon}>
                   <CheckIcon />
                 </View>
-                <Text style={styles.emptyTitle}>You’re all caught up</Text>
-                <Text style={styles.emptyMessage}>New updates and reminders will appear here.</Text>
+                <Text style={styles.emptyTitle}>
+                  {readFilter === 'unread'
+                    ? 'No unread notifications'
+                    : readFilter === 'read'
+                      ? 'No read notifications'
+                      : 'You’re all caught up'}
+                </Text>
+                <Text style={styles.emptyMessage}>
+                  {readFilter === 'all'
+                    ? 'New updates and reminders will appear here.'
+                    : 'Choose another view to see your other notifications.'}
+                </Text>
               </View>
             ) : (
               <>
@@ -305,6 +515,13 @@ export default function AlertsScreen() {
                     heading="TODAY"
                     items={todayItems}
                     onOpen={(item) => void openNotification(item)}
+                    onRequestDelete={requestNotificationDeletion}
+                    onCancelDelete={cancelNotificationDeletion}
+                    onDelete={(item) => void deleteNotification(item)}
+                    deleteConfirmationId={deleteConfirmationId}
+                    deletingNotificationId={deletingNotificationId}
+                    deleteError={deleteError}
+                    isLoadingMore={isLoadingMore}
                   />
                 ) : null}
                 {earlierItems.length > 0 ? (
@@ -312,10 +529,42 @@ export default function AlertsScreen() {
                     heading="EARLIER"
                     items={earlierItems}
                     onOpen={(item) => void openNotification(item)}
+                    onRequestDelete={requestNotificationDeletion}
+                    onCancelDelete={cancelNotificationDeletion}
+                    onDelete={(item) => void deleteNotification(item)}
+                    deleteConfirmationId={deleteConfirmationId}
+                    deletingNotificationId={deletingNotificationId}
+                    deleteError={deleteError}
+                    isLoadingMore={isLoadingMore}
                   />
                 ) : null}
               </>
             )}
+            {loadMoreError ? (
+              <Text accessibilityLiveRegion="polite" style={styles.deleteError}>
+                {loadMoreError}
+              </Text>
+            ) : null}
+            {request?.status === 'ready' && request.hasMore ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={
+                  isLoadingMore ||
+                  deletingNotificationId !== null ||
+                  deleteConfirmationId !== null
+                }
+                onPress={() => void loadMoreNotifications()}
+                style={({ pressed }) => [
+                  styles.loadMoreButton,
+                  (isLoadingMore || deletingNotificationId !== null ||
+                    deleteConfirmationId !== null) && styles.disabledDeleteButton,
+                  pressed && styles.pressed,
+                ]}>
+                {isLoadingMore
+                  ? <ActivityIndicator size="small" color={AgriColors.burgundy} />
+                  : <Text style={styles.loadMoreText}>Load older notifications</Text>}
+              </Pressable>
+            ) : null}
           </ScrollView>
         )}
       </View>
@@ -327,35 +576,112 @@ function NotificationSection({
   heading,
   items,
   onOpen,
+  onRequestDelete,
+  onCancelDelete,
+  onDelete,
+  deleteConfirmationId,
+  deletingNotificationId,
+  deleteError,
+  isLoadingMore,
 }: {
   heading: string;
   items: NotificationItem[];
   onOpen: (item: NotificationItem) => void;
+  onRequestDelete: (itemId: string) => void;
+  onCancelDelete: () => void;
+  onDelete: (item: NotificationItem) => void;
+  deleteConfirmationId: string | null;
+  deletingNotificationId: string | null;
+  deleteError: string | null;
+  isLoadingMore: boolean;
 }) {
   return (
     <View style={styles.section}>
       <Text style={styles.sectionHeading}>{heading}</Text>
-      {items.map((item) => (
-        <Pressable
-          key={item.id}
-          accessibilityRole="button"
-          accessibilityLabel={`${notificationLabel(item.type)}: ${item.title}${item.readAt ? '' : ', unread'}`}
-          onPress={() => onOpen(item)}
-          style={({ pressed }) => [
-            styles.card,
-            !item.readAt && styles.unreadCard,
-            pressed && styles.pressed,
-          ]}>
-          <NotificationIcon type={item.type} />
-          <View style={styles.cardCopy}>
-            <Text style={styles.typeLabel}>{notificationLabel(item.type)}</Text>
-            <Text numberOfLines={1} style={styles.cardTitle}>{item.title}</Text>
-            <Text numberOfLines={2} style={styles.cardBody}>{item.body}</Text>
-            <Text style={styles.timeText}>{relativeDate(item.createdAt)}</Text>
+      {items.map((item) => {
+        const unavailableReason = getNotificationUnavailableReason(item);
+        const isConfirmingDelete = deleteConfirmationId === item.id;
+        const isDeleting = deletingNotificationId === item.id;
+        return (
+          <View key={item.id} style={styles.notificationItem}>
+            <View style={styles.cardRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${notificationLabel(item.type)}: ${item.title}${item.readAt ? '' : ', unread'}${unavailableReason ? `, ${unavailableReason}` : ''}`}
+                onPress={() => onOpen(item)}
+                style={({ pressed }) => [
+                  styles.card,
+                  !item.readAt && styles.unreadCard,
+                  pressed && styles.pressed,
+                ]}>
+                <NotificationIcon type={item.type} />
+                <View style={styles.cardCopy}>
+                  <Text style={styles.typeLabel}>{notificationLabel(item.type)}</Text>
+                  <Text numberOfLines={1} style={styles.cardTitle}>{item.title}</Text>
+                  {unavailableReason ? (
+                    <Text numberOfLines={1} style={styles.availabilityNotice}>
+                      {unavailableReason}
+                    </Text>
+                  ) : null}
+                  <Text numberOfLines={2} style={styles.cardBody}>{item.body}</Text>
+                  <Text style={styles.timeText}>{relativeDate(item.createdAt)}</Text>
+                </View>
+                {!item.readAt ? <View style={styles.unreadDot} /> : null}
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Delete notification: ${item.title}`}
+                disabled={deletingNotificationId !== null || isLoadingMore}
+                onPress={() => onRequestDelete(item.id)}
+                style={({ pressed }) => [
+                  styles.deleteButton,
+                  (deletingNotificationId !== null || isLoadingMore) &&
+                    styles.disabledDeleteButton,
+                  pressed && styles.pressed,
+                ]}>
+                <Text style={styles.deleteButtonText}>Delete</Text>
+              </Pressable>
+            </View>
+            {isConfirmingDelete ? (
+              <View style={styles.deleteConfirmation}>
+                <Text style={styles.deleteConfirmationText}>
+                  Remove only this notification? Saved opportunities, applications, and progress
+                  will remain unchanged.
+                </Text>
+                {deleteError ? (
+                  <Text accessibilityLiveRegion="polite" style={styles.deleteError}>
+                    {deleteError}
+                  </Text>
+                ) : null}
+                <View style={styles.deleteConfirmationActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isDeleting}
+                    onPress={onCancelDelete}
+                    style={({ pressed }) => [
+                      styles.keepNotificationButton,
+                      pressed && styles.pressed,
+                    ]}>
+                    <Text style={styles.keepNotificationText}>Keep</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isDeleting}
+                    onPress={() => onDelete(item)}
+                    style={({ pressed }) => [
+                      styles.confirmDeleteButton,
+                      pressed && styles.pressed,
+                    ]}>
+                    {isDeleting
+                      ? <ActivityIndicator size="small" color={AgriColors.paper} />
+                      : <Text style={styles.confirmDeleteText}>Delete notification</Text>}
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
           </View>
-          {!item.readAt ? <View style={styles.unreadDot} /> : null}
-        </Pressable>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -420,36 +746,93 @@ const styles = StyleSheet.create({
     minHeight: 65,
     paddingHorizontal: 16,
     paddingVertical: 8,
-    backgroundColor: AgriColors.paper,
+    backgroundColor: AgriColors.burgundy,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
   title: {
-    color: AgriColors.text,
+    color: AgriColors.sand,
     fontSize: 17,
     lineHeight: 21,
     fontWeight: '700',
   },
   subtitle: {
     marginTop: 1,
-    color: AgriColors.muted,
+    color: AgriColors.sand,
     fontSize: 9,
     lineHeight: 13,
   },
   markAllButton: {
-    minHeight: 34,
-    minWidth: 70,
-    alignItems: 'flex-end',
+    minHeight: 38,
+    minWidth: 100,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: AgriColors.paper,
+    borderWidth: 1,
+    borderColor: AgriColors.sand,
+    alignItems: 'center',
     justifyContent: 'center',
   },
+  markAllButtonDisabled: {
+    backgroundColor: AgriColors.sand,
+  },
   markAllText: {
-    color: AgriColors.success,
-    fontSize: 8,
-    fontWeight: '700',
+    color: AgriColors.burgundy,
+    fontSize: 12,
+    fontWeight: '800',
   },
   markAllTextDisabled: {
-    color: '#A0AAA4',
+    color: AgriColors.darkBrown,
+  },
+  filterRow: {
+    paddingHorizontal: 13,
+    paddingTop: 10,
+    flexDirection: 'row',
+    gap: 8,
+  },
+  historyHint: {
+    marginBottom: 10,
+    color: AgriColors.muted,
+    fontSize: 9,
+    lineHeight: 13,
+  },
+  loadMoreButton: {
+    minHeight: 38,
+    marginTop: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 9,
+    backgroundColor: AgriColors.paper,
+  },
+  loadMoreText: {
+    color: AgriColors.olive,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  filterButton: {
+    minHeight: 32,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 16,
+    backgroundColor: AgriColors.paper,
+  },
+  filterButtonSelected: {
+    borderColor: AgriColors.olive,
+    backgroundColor: AgriColors.olive,
+  },
+  filterButtonText: {
+    color: AgriColors.text,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  filterButtonTextSelected: {
+    color: AgriColors.paper,
   },
   list: {
     flex: 1,
@@ -465,88 +848,181 @@ const styles = StyleSheet.create({
   sectionHeading: {
     marginBottom: 8,
     color: AgriColors.muted,
-    fontSize: 7,
-    lineHeight: 10,
+    fontSize: 9,
+    lineHeight: 12,
     fontWeight: '700',
     letterSpacing: 0.8,
   },
   card: {
-    minHeight: 67,
-    marginBottom: 7,
+    flex: 1,
+    minWidth: 0,
+    minHeight: 76,
     paddingHorizontal: 8,
     paddingVertical: 8,
     borderWidth: 1,
-    borderColor: '#E8ECE7',
+    borderColor: '#D6E3E5',
     borderRadius: 12,
     backgroundColor: AgriColors.paper,
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 7,
+    shadowColor: AgriColors.darkBrown,
+    shadowOpacity: 0.08,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   unreadCard: {
-    borderColor: '#D8E9D7',
-    shadowColor: '#183B2D',
+    borderColor: AgriColors.olive,
+    shadowColor: '#172024',
     shadowOpacity: 0.04,
     shadowRadius: 4,
     shadowOffset: { width: 0, height: 1 },
     elevation: 1,
   },
+  notificationItem: {
+    marginBottom: 7,
+  },
+  cardRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 6,
+  },
+  deleteButton: {
+    width: 58,
+    minHeight: 76,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: AgriColors.burgundy,
+    borderRadius: 10,
+    backgroundColor: AgriColors.paper,
+  },
+  disabledDeleteButton: {
+    opacity: 0.55,
+  },
+  deleteButtonText: {
+    color: AgriColors.burgundy,
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  deleteConfirmation: {
+    marginTop: 5,
+    padding: 9,
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 9,
+    backgroundColor: AgriColors.paper,
+  },
+  deleteConfirmationText: {
+    color: AgriColors.text,
+    fontSize: 10,
+    lineHeight: 14,
+  },
+  deleteConfirmationActions: {
+    marginTop: 7,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 7,
+  },
+  keepNotificationButton: {
+    minHeight: 32,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: AgriColors.border,
+    borderRadius: 7,
+    backgroundColor: AgriColors.paper,
+  },
+  keepNotificationText: {
+    color: AgriColors.text,
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  confirmDeleteButton: {
+    minHeight: 32,
+    minWidth: 100,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 7,
+    backgroundColor: AgriColors.burgundy,
+  },
+  confirmDeleteText: {
+    color: AgriColors.paper,
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  deleteError: {
+    marginTop: 5,
+    color: AgriColors.burgundy,
+    fontSize: 9,
+    lineHeight: 13,
+  },
   iconTile: {
-    width: 26,
-    height: 26,
+    width: 30,
+    height: 30,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#EAF3E1',
+    backgroundColor: AgriColors.sand,
   },
   deadlineTile: {
-    backgroundColor: '#FFF2D8',
+    backgroundColor: AgriColors.harvest,
   },
   updateTile: {
-    backgroundColor: '#F0F3F1',
+    backgroundColor: AgriColors.sand,
   },
   cardCopy: {
     flex: 1,
     minWidth: 0,
   },
   typeLabel: {
-    color: AgriColors.success,
-    fontSize: 6,
-    lineHeight: 8,
+    color: AgriColors.olive,
+    fontSize: 9,
+    lineHeight: 12,
     fontWeight: '700',
     letterSpacing: 0.55,
   },
   cardTitle: {
     marginTop: 2,
     color: AgriColors.text,
-    fontSize: 8,
-    lineHeight: 11,
+    fontSize: 10,
+    lineHeight: 14,
+    fontWeight: '700',
+  },
+  availabilityNotice: {
+    marginTop: 2,
+    color: AgriColors.darkBrown,
+    fontSize: 9,
+    lineHeight: 12,
     fontWeight: '700',
   },
   cardBody: {
     marginTop: 2,
     color: AgriColors.muted,
-    fontSize: 6,
-    lineHeight: 9,
+    fontSize: 9,
+    lineHeight: 13,
   },
   timeText: {
     marginTop: 2,
-    color: '#8A9891',
-    fontSize: 6,
-    lineHeight: 8,
+    color: '#52646A',
+    fontSize: 9,
+    lineHeight: 12,
   },
   unreadDot: {
-    width: 5,
-    height: 5,
+    width: 8,
+    height: 8,
     marginTop: 1,
     borderRadius: 3,
-    backgroundColor: AgriColors.success,
+    backgroundColor: AgriColors.harvest,
   },
   clock: {
     width: 12,
     height: 12,
     borderWidth: 1,
-    borderColor: '#B77B20',
+    borderColor: AgriColors.darkBrown,
     borderRadius: 6,
   },
   clockHand: {
@@ -555,7 +1031,7 @@ const styles = StyleSheet.create({
     top: 2,
     width: 1,
     height: 4,
-    backgroundColor: '#B77B20',
+    backgroundColor: AgriColors.darkBrown,
   },
   clockMinuteHand: {
     position: 'absolute',
@@ -563,7 +1039,7 @@ const styles = StyleSheet.create({
     top: 5,
     width: 3,
     height: 1,
-    backgroundColor: '#B77B20',
+    backgroundColor: AgriColors.darkBrown,
   },
   sprout: {
     width: 14,
@@ -587,7 +1063,7 @@ const styles = StyleSheet.create({
     height: 4,
     borderTopLeftRadius: 7,
     borderBottomRightRadius: 7,
-    backgroundColor: '#6EAA62',
+    backgroundColor: '#52646A',
     transform: [{ rotate: '-22deg' }],
   },
   sproutLeafRight: {
@@ -611,7 +1087,7 @@ const styles = StyleSheet.create({
     top: 7,
     width: 4,
     height: 1,
-    backgroundColor: '#8A9891',
+    backgroundColor: '#52646A',
     transform: [{ rotate: '45deg' }],
   },
   checkLong: {
@@ -620,7 +1096,7 @@ const styles = StyleSheet.create({
     top: 6,
     width: 8,
     height: 1,
-    backgroundColor: '#8A9891',
+    backgroundColor: '#52646A',
     transform: [{ rotate: '-45deg' }],
   },
   centeredState: {
@@ -642,7 +1118,7 @@ const styles = StyleSheet.create({
     borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#EAF3E1',
+    backgroundColor: AgriColors.olive,
   },
   emptyTitle: {
     color: AgriColors.text,
@@ -655,8 +1131,8 @@ const styles = StyleSheet.create({
     maxWidth: 240,
     marginTop: 6,
     color: AgriColors.muted,
-    fontSize: 8,
-    lineHeight: 12,
+    fontSize: 9,
+    lineHeight: 14,
     textAlign: 'center',
   },
   stateText: {
@@ -680,7 +1156,7 @@ const styles = StyleSheet.create({
   },
   readError: {
     marginBottom: 9,
-    color: '#A93636',
+    color: '#172024',
     fontSize: 9,
     lineHeight: 13,
   },
