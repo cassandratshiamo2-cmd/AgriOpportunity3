@@ -50,6 +50,17 @@ export const educationLevelOptions = [
   'Other',
 ] as const;
 
+export const yearOfStudyOptions = [
+  '1st year',
+  '2nd year',
+  '3rd year',
+  '4th year',
+  '5th year',
+  '6th year or higher',
+  'Postgraduate',
+  'Not applicable',
+] as const;
+
 const categoryValues = new Set(
   opportunityCategoryOptions.map(({ value }) => value.toLocaleLowerCase()),
 );
@@ -99,5 +110,42 @@ export function parseOptionalYear(value: string, minimum: number, maximum: numbe
   const parsed = Number(trimmed);
   return Number.isInteger(parsed) && parsed >= minimum && parsed <= maximum
     ? { valid: true, value: parsed }
+    : { valid: false };
+}
+
+export function getYearOfStudyOption(value: number | null): string {
+  if (value === null) return 'Not applicable';
+  if (value === 0) return 'Postgraduate';
+  if (value >= 6) return '6th year or higher';
+  return yearOfStudyOptions[value - 1] ?? 'Not applicable';
+}
+
+export function parseYearOfStudyOption(
+  value: string,
+  existingValue?: number | null,
+):
+  | { valid: true; value: number | null }
+  | { valid: false } {
+  if (
+    value === '6th year or higher' &&
+    existingValue !== undefined &&
+    existingValue !== null &&
+    existingValue >= 6
+  ) {
+    return { valid: true, value: existingValue };
+  }
+
+  const optionValues: Record<string, number | null> = {
+    '1st year': 1,
+    '2nd year': 2,
+    '3rd year': 3,
+    '4th year': 4,
+    '5th year': 5,
+    '6th year or higher': 6,
+    Postgraduate: 0,
+    'Not applicable': null,
+  };
+  return Object.prototype.hasOwnProperty.call(optionValues, value)
+    ? { valid: true, value: optionValues[value] ?? null }
     : { valid: false };
 }

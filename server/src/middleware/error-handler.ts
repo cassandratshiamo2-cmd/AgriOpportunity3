@@ -16,7 +16,7 @@ function getErrorDetails(error: unknown): {
   let current = error;
   let errorCode: string | undefined;
   let missingColumn: string | undefined;
-  for (let depth = 0; depth < 3 && typeof current === 'object' &&
+  for (let depth = 0; depth < 10 && typeof current === 'object' &&
       current !== null && !visited.has(current); depth += 1) {
     visited.add(current);
     if (
@@ -41,6 +41,53 @@ function getErrorDetails(error: unknown): {
     ...(errorCode ? { errorCode } : {}),
     ...(missingColumn ? { missingColumn } : {}),
   };
+}
+
+type DatabaseErrorDiagnostic = {
+  errorName: string;
+  sqlState: string;
+  message: string;
+};
+
+function getSafeDatabaseErrorMessage(message: string): string {
+  return message
+    .split(/\r?\n/, 1)[0]
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/(postgres(?:ql)?|https?):\/\/[^\s/@]+:[^\s/@]+@/gi, '$1://[REDACTED]@')
+    .replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED]')
+    .replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, '[REDACTED]')
+    .replace(/'(?:[^']|'')*'|"(?:""|[^"])*"/g, '[REDACTED]')
+    .replace(
+      /\b(password|token|secret|authorization|cookie|database_url|connectionstring|params?|parameters)\s*[=:]\s*[^\s,;]+/gi,
+      '$1=[REDACTED]',
+    )
+    .replace(/\b\d{6,}\b/g, '[REDACTED]')
+    .slice(0, 300);
+}
+
+function getDatabaseErrorDiagnostic(error: unknown): DatabaseErrorDiagnostic | undefined {
+  const visited = new Set<object>();
+  let current = error;
+  for (let depth = 0; depth < 10 && typeof current === 'object' &&
+      current !== null && !visited.has(current); depth += 1) {
+    visited.add(current);
+    if (
+      'code' in current &&
+      typeof current.code === 'string' &&
+      /^[0-9A-Z]{5}$/.test(current.code)
+    ) {
+      const errorName = 'name' in current && typeof current.name === 'string' &&
+        /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(current.name)
+        ? current.name
+        : 'Error';
+      const message = 'message' in current && typeof current.message === 'string'
+        ? getSafeDatabaseErrorMessage(current.message)
+        : 'Database query failed.';
+      return { errorName, sqlState: current.code, message };
+    }
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return undefined;
 }
 
 function getDevelopmentStackTrace(error: unknown): string | undefined {
@@ -106,9 +153,14 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, request, respo
     requestId,
     ...getErrorDetails(error),
   };
+  const databaseError = getDatabaseErrorDiagnostic(error);
+  const logDiagnostic = {
+    ...diagnostic,
+    ...(databaseError ? { databaseError } : {}),
+  };
   if (process.env.NODE_ENV !== 'production') {
     console.error('Request failed.', {
-      ...diagnostic,
+      ...logDiagnostic,
       ...(typeof response.locals.loginFailureStage === 'string'
         ? { stage: response.locals.loginFailureStage }
         : {}),
@@ -126,6 +178,6 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, request, respo
     return;
   }
 
-  console.error('Request failed due to an internal server error.', diagnostic);
+  console.error('Request failed due to an internal server error.', logDiagnostic);
   response.status(500).json({ error: 'An unexpected error occurred.' });
 };

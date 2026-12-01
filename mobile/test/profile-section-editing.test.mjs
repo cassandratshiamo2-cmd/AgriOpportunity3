@@ -64,7 +64,7 @@ test('section draft loads saved fields while keeping email outside editable prof
 
   assert.equal(draft.fullName, profile.fullName);
   assert.equal(draft.qualification, profile.qualification);
-  assert.equal(draft.yearOfStudy, '2');
+  assert.equal(draft.yearOfStudy, '2nd year');
   assert.deepEqual(draft.skills, ['Data capture']);
   assert.deepEqual(draft.interests, ['Crop production']);
   assert.deepEqual(draft.opportunityCategories, ['Internship', 'Bursary']);
@@ -72,6 +72,56 @@ test('section draft loads saved fields while keeping email outside editable prof
   assert.equal(draft.location, 'Polokwane');
   assert.equal(draft.careerGoals, profile.careerGoals);
   assert.equal('email' in draft, false);
+});
+
+test('education saves each dropdown choice and reloads the persisted selection', async () => {
+  const options = customizationModule.module.yearOfStudyOptions;
+  for (const option of options) {
+    const draft = {
+      ...editing.createProfileSectionDraft(profile),
+      yearOfStudy: option,
+    };
+    const result = await editing.saveProfileSection(
+      'education',
+      draft,
+      profile,
+      async (patch) => ({
+        profile: { ...profile, ...patch },
+        completion: 100,
+      }),
+    );
+
+    assert.equal(result.status, 'saved');
+    assert.equal(result.response.profile.yearOfStudy,
+      customizationModule.module.parseYearOfStudyOption(option).value);
+    assert.equal(
+      editing.createProfileSectionDraft(result.response.profile).yearOfStudy,
+      option,
+    );
+  }
+});
+
+test('a not-studying profile keeps year of study optional and persists Not applicable as null', async () => {
+  const notStudyingProfile = { ...profile, studyStatus: 'Graduated', yearOfStudy: null };
+  const draft = editing.createProfileSectionDraft(notStudyingProfile);
+  assert.equal(draft.yearOfStudy, 'Not applicable');
+
+  const result = await editing.saveProfileSection(
+    'education',
+    draft,
+    notStudyingProfile,
+    async (patch) => ({
+      profile: { ...notStudyingProfile, ...patch },
+      completion: 100,
+    }),
+  );
+
+  assert.equal(result.status, 'saved');
+  assert.equal(result.response.profile.yearOfStudy, null);
+  assert.equal(
+    editing.createProfileSectionDraft(result.response.profile).yearOfStudy,
+    'Not applicable',
+  );
 });
 
 test('ordinary profile details map from GET data without eligibility draft fields', () => {

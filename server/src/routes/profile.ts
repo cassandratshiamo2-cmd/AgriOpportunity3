@@ -28,7 +28,7 @@ export const profilePatchSchema = z.object({
   institution: z.string().trim().max(200).nullable().optional(),
   fieldOfStudy: z.string().trim().max(200).nullable().optional(),
   studyStatus: z.string().trim().max(100).nullable().optional(),
-  yearOfStudy: z.number().int().min(1).max(20).nullable().optional(),
+  yearOfStudy: z.number().int().min(0).max(20).nullable().optional(),
   expectedGraduationYear: z.number().int().min(1900).max(2200).nullable().optional(),
   interests: stringList(50, 100).optional(),
   opportunityCategories: z.array(opportunityCategorySchema).max(6).optional(),

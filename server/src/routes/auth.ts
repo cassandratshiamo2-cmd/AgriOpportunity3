@@ -205,11 +205,15 @@ function createAdminRegistrationAudit(
   });
 }
 
+const registrationPasswordMinimumLength = 8;
+const invalidRegistrationMessage =
+  `Enter your name, a valid email, a password of at least ${registrationPasswordMinimumLength} characters, and accept the Privacy Notice.`;
+
 const registrationSchema = z
   .object({
     fullName: z.string().trim().min(2).max(200),
     email: z.string().trim().email().max(320),
-    password: z.string().min(12).max(128),
+    password: z.string().min(registrationPasswordMinimumLength).max(128),
     privacyConsent: z.literal(true),
   })
   .strict();
@@ -436,7 +440,7 @@ export function createAuthRouter(
       const input = parseBody(registrationSchema, request.body);
       if (!input.success) {
         response.status(400).json({
-          error: 'Enter your name, a valid email, a password of at least 12 characters, and accept the Privacy Notice.',
+          error: invalidRegistrationMessage,
         });
         return;
       }
@@ -484,7 +488,7 @@ export function createAuthRouter(
     if (!input.success) {
       audit('invalid_input');
       response.status(400).json({
-        error: 'Enter your name, a valid email, a password of at least 12 characters, and accept the Privacy Notice.',
+        error: invalidRegistrationMessage,
       });
       return;
     }
@@ -630,7 +634,7 @@ export function createAuthRouter(
     if (!input.success) {
       audit('invalid_input');
       response.status(400).json({
-        error: 'Enter your name, a valid email, a password of at least 12 characters, and accept the Privacy Notice.',
+        error: invalidRegistrationMessage,
       });
       return;
     }

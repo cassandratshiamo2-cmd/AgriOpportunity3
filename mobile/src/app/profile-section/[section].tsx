@@ -22,6 +22,7 @@ import {
   provinceOptions,
   skillOptions,
 } from '@/services/profile-customization';
+import { YearOfStudySelect } from '@/components/year-of-study-select';
 import {
   createProfileSectionDraft,
   getProfileSectionTitle,
@@ -440,12 +441,9 @@ export default function ProfileSectionScreen() {
                 placeholder="e.g. Currently studying"
                 maxLength={100}
               />
-              <ProfileField
-                label="Year of study"
+              <YearOfStudySelect
                 value={draft.yearOfStudy}
-                onChangeText={(value) => changeDraft('yearOfStudy', value)}
-                keyboardType="number-pad"
-                placeholder="1–20"
+                onChange={(value) => changeDraft('yearOfStudy', value)}
               />
               <ProfileField
                 label="Expected graduation year"

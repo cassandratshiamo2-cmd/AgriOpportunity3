@@ -69,6 +69,28 @@ test('optional study years distinguish empty values from invalid years', () => {
   assert.deepEqual(customization.parseOptionalYear('21', 1, 20), { valid: false });
 });
 
+test('year-of-study dropdown options preserve selections through stored values', () => {
+  const expectedValues = [1, 2, 3, 4, 5, 6, 0, null];
+  assert.deepEqual(
+    customization.yearOfStudyOptions.map((option) => {
+      const parsed = customization.parseYearOfStudyOption(option);
+      assert.equal(parsed.valid, true);
+      return parsed.value;
+    }),
+    expectedValues,
+  );
+  assert.deepEqual(
+    expectedValues.map((value) => customization.getYearOfStudyOption(value)),
+    customization.yearOfStudyOptions,
+  );
+  assert.deepEqual(customization.parseYearOfStudyOption('Other'), { valid: false });
+  assert.equal(customization.getYearOfStudyOption(12), '6th year or higher');
+  assert.deepEqual(customization.parseYearOfStudyOption('6th year or higher', 12), {
+    valid: true,
+    value: 12,
+  });
+});
+
 test('profile setup saves categories, provinces and notification preferences as separate fields', async () => {
   let savedPayload;
   let savedResult;

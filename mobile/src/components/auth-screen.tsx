@@ -16,6 +16,10 @@ import type { AuthUser } from '@/services/auth-context';
 import { apiRequest, authenticatedApiRequest } from '@/services/api';
 import { getLoginRoleVerificationError } from '@/services/login-role-verification';
 import { navigateAfterAuthentication } from '@/services/profile-setup-submission';
+import {
+  getRegistrationPasswordError,
+  registrationPasswordMinimumLength,
+} from '@/services/registration-validation';
 
 type Profile = {
   educationLevel: string | null;
@@ -49,6 +53,7 @@ export function AuthScreen({ mode }: AuthScreenProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [confirmPasswordVisible, setConfirmPasswordVisible] = useState(false);
   const [consent, setConsent] = useState(false);
   const [message, setMessage] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -139,6 +144,14 @@ export function AuthScreen({ mode }: AuthScreenProps) {
     if ((isRegister && !name.trim()) || !email.trim() || !password) {
       setMessage('Please complete all required fields.');
       return;
+    }
+
+    if (isRegister) {
+      const passwordError = getRegistrationPasswordError(password);
+      if (passwordError) {
+        setMessage(passwordError);
+        return;
+      }
     }
 
     if (isRegister && !consent) {
@@ -352,17 +365,42 @@ export function AuthScreen({ mode }: AuthScreenProps) {
                     <Text style={styles.passwordToggle}>{passwordVisible ? 'Hide' : 'Show'}</Text>
                   </Pressable>
                 </View>
+                {isRegister ? (
+                  <Text style={styles.passwordHint}>
+                    Password must be at least {registrationPasswordMinimumLength} characters.
+                  </Text>
+                ) : null}
               </View>
 
               {isRegister && (
-                <Field
-                  label="Confirm password"
-                  value={confirmPassword}
-                  onChangeText={setConfirmPassword}
-                  placeholder="Re-enter your password"
-                  autoComplete="new-password"
-                  secureTextEntry
-                />
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.label}>Confirm password</Text>
+                  <View style={styles.passwordRow}>
+                    <TextInput
+                      accessibilityLabel="Confirm password"
+                      value={confirmPassword}
+                      onChangeText={setConfirmPassword}
+                      placeholder="Re-enter your password"
+                      placeholderTextColor={AgriColors.muted}
+                      secureTextEntry={!confirmPasswordVisible}
+                      autoComplete="new-password"
+                      style={[styles.input, styles.passwordInput]}
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        confirmPasswordVisible
+                          ? 'Hide confirm password'
+                          : 'Show confirm password'
+                      }
+                      onPress={() => setConfirmPasswordVisible(!confirmPasswordVisible)}
+                      hitSlop={8}>
+                      <Text style={styles.passwordToggle}>
+                        {confirmPasswordVisible ? 'Hide' : 'Show'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
               )}
 
               {isRegister && (
@@ -600,6 +638,12 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: '600',
     marginBottom: 5,
+  },
+  passwordHint: {
+    color: AgriColors.muted,
+    fontSize: 9,
+    lineHeight: 14,
+    marginTop: 5,
   },
   input: {
     minHeight: 40,

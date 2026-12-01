@@ -247,6 +247,36 @@ test('registration succeeds with normalized email and a stored password hash', a
   assert.ok(harness.storedSessions.has(hashRefreshToken(body.refreshToken)));
 });
 
+test('registration rejects 7-character passwords and accepts 8-character or longer passwords', async (context) => {
+  const harness = await createHarness(context);
+  const short = await postJson(harness.baseUrl, '/api/auth/register', {
+    fullName: 'Short Password',
+    email: 'short.password@example.com',
+    password: '1234567',
+    privacyConsent: true,
+  });
+  assert.equal(short.status, 400);
+  const shortBody = await short.json();
+  assert.match(shortBody.error, /at least 8 characters/);
+  assert.doesNotMatch(shortBody.error, /12 characters/);
+
+  const minimum = await postJson(harness.baseUrl, '/api/auth/register', {
+    fullName: 'Minimum Password',
+    email: 'minimum.password@example.com',
+    password: '12345678',
+    privacyConsent: true,
+  });
+  assert.equal(minimum.status, 201);
+
+  const longer = await postJson(harness.baseUrl, '/api/auth/register', {
+    fullName: 'Longer Password',
+    email: 'longer.password@example.com',
+    password: validPassword,
+    privacyConsent: true,
+  });
+  assert.equal(longer.status, 201);
+});
+
 test('public administrator registration endpoints remain unavailable by default', async (context) => {
   const harness = await createHarness(context);
   const status = await fetch(`${harness.baseUrl}/api/auth/admin-registration-status`);

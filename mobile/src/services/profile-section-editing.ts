@@ -1,6 +1,8 @@
 import {
+  getYearOfStudyOption,
   opportunityCategoryOptions,
   parseOptionalYear,
+  parseYearOfStudyOption,
   splitProfileSelections,
   isOpportunityCategoryInterest,
 } from './profile-customization';
@@ -96,7 +98,7 @@ export function createProfileSectionDraft(
     institution: profile.institution ?? '',
     fieldOfStudy: profile.fieldOfStudy ?? '',
     studyStatus: profile.studyStatus ?? '',
-    yearOfStudy: profile.yearOfStudy?.toString() ?? '',
+    yearOfStudy: getYearOfStudyOption(profile.yearOfStudy),
     expectedGraduationYear: profile.expectedGraduationYear?.toString() ?? '',
     interests: selections.interests,
     opportunityCategories: selections.opportunityCategories,
@@ -188,8 +190,8 @@ export function validateProfileSectionDraft(
     ) {
       return 'Education fields exceed the supported length.';
     }
-    if (!parseOptionalYear(draft.yearOfStudy, 1, 20).valid) {
-      return 'Enter a valid year of study (1–20).';
+    if (!parseYearOfStudyOption(draft.yearOfStudy).valid) {
+      return 'Choose a valid year of study.';
     }
     if (!parseOptionalYear(draft.expectedGraduationYear, 1900, 2200).valid) {
       return 'Enter a valid expected graduation year (1900–2200).';
@@ -246,7 +248,10 @@ export function buildProfileSectionPatch(
         },
       };
     case 'education': {
-      const yearOfStudy = parseOptionalYear(draft.yearOfStudy, 1, 20);
+      const yearOfStudy = parseYearOfStudyOption(
+        draft.yearOfStudy,
+        currentProfile.yearOfStudy,
+      );
       const expectedGraduationYear = parseOptionalYear(
         draft.expectedGraduationYear,
         1900,

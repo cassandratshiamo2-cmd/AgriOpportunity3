@@ -21,13 +21,16 @@ import { useAuth } from '@/services/auth-context';
 import { authenticatedApiRequest } from '@/services/api';
 import {
   agriculturalInterestOptions,
+  getYearOfStudyOption,
   opportunityCategoryOptions,
   parseOptionalYear,
+  parseYearOfStudyOption,
   provinceOptions,
   skillOptions,
   splitProfileSelections,
 } from '@/services/profile-customization';
 import { getProfileSectionPath } from '@/services/profile-section-editing';
+import { YearOfStudySelect } from '@/components/year-of-study-select';
 
 type Profile = {
   fullName: string;
@@ -93,7 +96,7 @@ function toDraft(profile: Profile): ProfileDraft {
     institution: profile.institution ?? '',
     fieldOfStudy: profile.fieldOfStudy ?? '',
     studyStatus: profile.studyStatus ?? '',
-    yearOfStudy: profile.yearOfStudy?.toString() ?? '',
+    yearOfStudy: getYearOfStudyOption(profile.yearOfStudy),
     expectedGraduationYear: profile.expectedGraduationYear?.toString() ?? '',
     interests: selections.interests,
     opportunityCategories: selections.opportunityCategories,
@@ -301,14 +304,20 @@ export default function ProfileScreen() {
       setActionError('Enter your full name (at least 2 characters).');
       return;
     }
-    const yearOfStudy = parseOptionalYear(draft.yearOfStudy, 1, 20);
+    const existingYearOfStudy = profileRequest?.status === 'ready'
+      ? profileRequest.profile.yearOfStudy
+      : null;
+    const yearOfStudy = parseYearOfStudyOption(
+      draft.yearOfStudy,
+      existingYearOfStudy,
+    );
     const expectedGraduationYear = parseOptionalYear(
       draft.expectedGraduationYear,
       1900,
       2200,
     );
     if (!yearOfStudy.valid || !expectedGraduationYear.valid) {
-      setActionError('Enter a valid year of study (1–20) and expected graduation year.');
+      setActionError('Choose a valid year of study and enter a valid expected graduation year.');
       return;
     }
 
@@ -580,12 +589,9 @@ export default function ProfileScreen() {
                         onChangeText={(value) => updateDraft('studyStatus', value)}
                         placeholder="e.g. Currently studying"
                       />
-                      <ProfileInput
-                        label="Year of study"
-                        value={draft?.yearOfStudy ?? ''}
-                        onChangeText={(value) => updateDraft('yearOfStudy', value)}
-                        placeholder="e.g. 2"
-                        keyboardType="number-pad"
+                      <YearOfStudySelect
+                        value={draft?.yearOfStudy ?? 'Not applicable'}
+                        onChange={(value) => updateDraft('yearOfStudy', value)}
                       />
                       <ProfileInput
                         label="Expected graduation year"

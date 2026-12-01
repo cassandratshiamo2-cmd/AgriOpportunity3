@@ -53,6 +53,64 @@ test('development diagnostics include only the missing PostgreSQL column and req
   }
 });
 
+test('nested PostgreSQL diagnostics log SQLSTATE and a sanitized message without returning the message', async (context) => {
+  const app = express();
+  app.get('/failure', (_request, _response, next) => {
+    const postgresError = Object.assign(
+      new Error(
+        'invalid input syntax for type uuid: "person@example.invalid"; password=secret-value token=access-token params=sql-parameter',
+      ),
+      { code: '22P02', name: 'DatabaseError' },
+    );
+    next(new Error('outer wrapper', {
+      cause: new Error('query wrapper', {
+        cause: new Error('driver wrapper', { cause: postgresError }),
+      }),
+    }));
+  });
+  app.use(errorHandler);
+
+  const server = createServer(app);
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  context.after(() => new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  }));
+  await listening;
+  const address = server.address() as AddressInfo;
+
+  const logs: unknown[][] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => logs.push(args);
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/failure`);
+    const body = await response.json() as { diagnostic: Record<string, unknown> };
+    const [logMessage, logDiagnostic] = logs[0] ?? [];
+    const databaseError = (logDiagnostic as {
+      databaseError: { errorName: string; sqlState: string; message: string };
+    }).databaseError;
+
+    assert.equal(response.status, 500);
+    assert.equal(logMessage, 'Request failed.');
+    assert.equal(databaseError.errorName, 'DatabaseError');
+    assert.equal(databaseError.sqlState, '22P02');
+    assert.match(databaseError.message, /invalid input syntax for type uuid/);
+    for (const sensitiveValue of [
+      'person@example.invalid',
+      'secret-value',
+      'access-token',
+      'sql-parameter',
+    ]) {
+      assert.equal(JSON.stringify(logDiagnostic).includes(sensitiveValue), false);
+      assert.equal(JSON.stringify(body).includes(sensitiveValue), false);
+    }
+    assert.equal(JSON.stringify(body).includes('sqlState'), false);
+    assert.equal(JSON.stringify(body).includes('message'), false);
+  } finally {
+    console.error = originalConsoleError;
+  }
+});
+
 test('development error logs include stack frames without exception messages or credentials', async (context) => {
   const app = express();
   app.get('/failure', (_request, response, next) => {
@@ -175,6 +233,11 @@ test('production logs bounded error metadata without messages or sensitive detai
       errorName: 'E'.repeat(80),
       errorCode: '42703',
       missingColumn: 'token_id',
+      databaseError: {
+        errorName: 'Error',
+        sqlState: '42703',
+        message: 'column [REDACTED] does not exist; password=[REDACTED] token=[REDACTED] params=[REDACTED]',
+      },
     });
     assert.equal(JSON.stringify(logs).includes(sensitiveMessage), false);
     assert.equal(JSON.stringify(logs).includes('credential-sentinel'), false);

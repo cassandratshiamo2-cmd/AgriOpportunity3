@@ -134,7 +134,7 @@
                 "register"
               ]
             },
-            "description": "Creates an account. Password must be at least 12 characters and privacyConsent must be true. Use a unique email address."
+            "description": "Creates an account. Password must be at least 8 characters and privacyConsent must be true. Use a unique email address."
           },
           "response": [],
           "event": [

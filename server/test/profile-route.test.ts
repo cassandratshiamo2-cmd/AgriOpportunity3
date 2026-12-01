@@ -190,9 +190,31 @@ test('profile PATCH validates new choices and rejects identity fields', () => {
     expectedGraduationYear: 2028,
     deadlineAlertsEnabled: false,
   }).success, true);
-  assert.equal(profilePatchSchema.safeParse({ yearOfStudy: 0 }).success, false);
+  assert.equal(profilePatchSchema.safeParse({ yearOfStudy: 0 }).success, true);
+  assert.equal(profilePatchSchema.safeParse({ yearOfStudy: -1 }).success, false);
   assert.equal(profilePatchSchema.safeParse({ opportunityCategories: ['Unlisted'] }).success, false);
   assert.equal(profilePatchSchema.safeParse({ email: 'new@example.invalid' }).success, false);
+});
+
+test('profile PATCH stores and reloads Postgraduate and Not applicable values', async (context) => {
+  const memory = createMemoryStore();
+  const url = await startProfileServer(memory.store, context);
+
+  for (const yearOfStudy of [0, null]) {
+    const updated = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ yearOfStudy }),
+    });
+    assert.equal(updated.status, 200);
+    const updatedBody = await updated.json() as { profile: Profile };
+    assert.equal(updatedBody.profile.yearOfStudy, yearOfStudy);
+
+    const reloaded = await fetch(url);
+    assert.equal(reloaded.status, 200);
+    const reloadedBody = await reloaded.json() as { profile: Profile };
+    assert.equal(reloadedBody.profile.yearOfStudy, yearOfStudy);
+  }
 });
 
 test('profile PATCH returns the ordinary database failure when the legacy update fails', async (context) => {

@@ -20,12 +20,15 @@ import {
 import {
   agriculturalInterestOptions,
   educationLevelOptions,
+  getYearOfStudyOption,
   opportunityCategoryOptions,
   parseOptionalYear,
+  parseYearOfStudyOption,
   provinceOptions,
   skillOptions,
   splitProfileSelections,
 } from '@/services/profile-customization';
+import { YearOfStudySelect } from '@/components/year-of-study-select';
 
 type Profile = {
   fullName: string;
@@ -56,6 +59,7 @@ export default function ProfileSetupScreen() {
   const [fieldOfStudy, setFieldOfStudy] = useState('');
   const [studyStatus, setStudyStatus] = useState('');
   const [yearOfStudy, setYearOfStudy] = useState('');
+  const [savedYearOfStudy, setSavedYearOfStudy] = useState<number | null>(null);
   const [expectedGraduationYear, setExpectedGraduationYear] = useState('');
   const [skills, setSkills] = useState<string[]>([]);
   const [customSkill, setCustomSkill] = useState('');
@@ -84,7 +88,8 @@ export default function ProfileSetupScreen() {
         setInstitution(profile.institution ?? '');
         setFieldOfStudy(profile.fieldOfStudy ?? '');
         setStudyStatus(profile.studyStatus ?? '');
-        setYearOfStudy(profile.yearOfStudy?.toString() ?? '');
+        setSavedYearOfStudy(profile.yearOfStudy);
+        setYearOfStudy(getYearOfStudyOption(profile.yearOfStudy));
         setExpectedGraduationYear(profile.expectedGraduationYear?.toString() ?? '');
         setSkills(profile.skills);
         const selections = splitProfileSelections(
@@ -154,10 +159,10 @@ export default function ProfileSetupScreen() {
   );
 
   function findMatches() {
-    const parsedStudyYear = parseOptionalYear(yearOfStudy, 1, 20);
+    const parsedStudyYear = parseYearOfStudyOption(yearOfStudy, savedYearOfStudy);
     const parsedGraduationYear = parseOptionalYear(expectedGraduationYear, 1900, 2200);
     if (!parsedStudyYear.valid || !parsedGraduationYear.valid) {
-      setMessage('Enter a valid study year (1–20) and expected graduation year.');
+      setMessage('Choose a valid year of study and enter a valid expected graduation year.');
       return;
     }
     void submitProfile({
@@ -329,16 +334,7 @@ export default function ProfileSetupScreen() {
           </View>
 
           <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Year of study</Text>
-            <TextInput
-              accessibilityLabel="Year of study"
-              keyboardType="number-pad"
-              value={yearOfStudy}
-              onChangeText={setYearOfStudy}
-              placeholder="e.g. 2"
-              placeholderTextColor={AgriColors.muted}
-              style={styles.input}
-            />
+            <YearOfStudySelect value={yearOfStudy} onChange={setYearOfStudy} />
           </View>
 
           <View style={styles.fieldGroup}>
